@@ -15,6 +15,10 @@ import android.text.InputType
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
@@ -33,7 +37,7 @@ import androidx.core.view.WindowInsetsControllerCompat
  * Kiosk screen: shows a web dashboard full-screen, keeps the battery between
  * 20-80 % via a smart plug, and blacks out the screen when nobody is looking.
  *
- * LONG-PRESS the status chip (top-right) to open settings.
+ * LONG-PRESS the status chip (bottom-right) to open settings.
  */
 class MainActivity : ComponentActivity() {
 
@@ -46,6 +50,8 @@ class MainActivity : ComponentActivity() {
     private var presence: PresenceDetector? = null
     private val handler = Handler(Looper.getMainLooper())
     private var wifiLock: WifiManager.WifiLock? = null
+
+    private val reloadPage = Runnable { web.loadUrl(prefs.dashboardUrl) }
 
     private var lastSeenAt = SystemClock.elapsedRealtime()
     private var dimmed = false
@@ -84,7 +90,24 @@ class MainActivity : ComponentActivity() {
         web.settings.domStorageEnabled = true
         // Let the doorbell live view (video) start without a tap.
         web.settings.mediaPlaybackRequiresUserGesture = false
-        web.webViewClient = WebViewClient()
+        // Needed for video (doorbell live view) and page pop-ups.
+        web.webChromeClient = WebChromeClient()
+        web.webViewClient = object : WebViewClient() {
+            // HA restarting or Wi-Fi dropping shows an error page; try again every 15 s
+            // instead of staying stuck on it.
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (request.isForMainFrame) {
+                    handler.removeCallbacks(reloadPage)
+                    handler.postDelayed(reloadPage, 15_000)
+                }
+            }
+            // If the page's renderer crashes (low memory), restart the app screen
+            // instead of letting the whole app close.
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                recreate()
+                return true
+            }
+        }
         web.loadUrl(prefs.dashboardUrl)
 
         status.setOnLongClickListener { showSettings(); true }
@@ -216,6 +239,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         handler.removeCallbacks(idleCheck)
+        handler.removeCallbacks(reloadPage)
         battery?.stop()
         presence?.stop()
         wifiLock?.release()

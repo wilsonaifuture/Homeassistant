@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.tabletguardfire"
         minSdk = 28 // Fire OS 7 (Fire HD 8, 10th gen) = Android 9
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     buildTypes {

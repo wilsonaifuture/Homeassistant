@@ -11,7 +11,7 @@ Android 9 and has no Google Play. It does three things:
    open. If nobody looks for 60 seconds, the screen goes black. When someone looks at it
    or touches it, the screen wakes.
 
-Long-press the status chip in the top-right corner to open **Settings**.
+Long-press the status chip in the bottom-right corner to open **Settings**.
 
 ### Changes from the Samsung version
 
@@ -21,7 +21,7 @@ Long-press the status chip in the top-right corner to open **Settings**.
 | Make it the Home app | Possible | **Blocked by Fire OS.** The app **starts itself after every reboot** instead |
 | Lock screen | Normal | The app **shows over the lock screen** and dismisses it if no PIN is set |
 | Wi-Fi when the screen is dark | Normal | **Kept awake** (Fire OS turns Wi-Fi down aggressively) |
-| Face check rate | About 2 per second | **About 1 per second** (the slower CPU and 2 GB of RAM) |
+| Face check rate | About 2 per second | **About 1 per second** (the slower CPU and 2-3 GB of RAM) |
 | Face detection | ML Kit, bundled | Same. The face model is built into the app, so it **doesn't need Google Play** |
 
 The two apps have different package names, so you can install both on one computer or
