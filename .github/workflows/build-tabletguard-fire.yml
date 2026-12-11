@@ -3,6 +3,8 @@ on:
   push:
     paths: ['tabletguard-fire/**', '.github/workflows/build-tabletguard-fire.yml']
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -16,3 +18,9 @@ jobs:
         with:
           name: TabletGuardFire-apk
           path: tabletguard-fire/app/build/outputs/apk/debug/app-debug.apk
+      - name: Publish APK as the latest release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cp tabletguard-fire/app/build/outputs/apk/debug/app-debug.apk TabletGuardFire.apk
+          gh release delete tabletguard-fire --yes --cleanup-tag || true
+          gh release create tabletguard-fire TabletGuardFire.apk --title "TabletGuard Fire" --notes "Kiosk app for the kitchen Fire HD 8 Plus. Built from ${{ github.sha }}." --latest
