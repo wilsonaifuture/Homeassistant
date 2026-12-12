@@ -245,8 +245,8 @@ class MainActivity : ComponentActivity() {
                 faces > 0 -> "Face seen, not looking"
                 else -> "Nobody"
             }
-            // While dark, any face wakes the screen (fast); while awake, someone must be looking to keep it on.
-            if (looking > 0 || (dimmed && faces > 0)) markPresent()
+            // Only someone looking at the screen (face toward it, eyes open) wakes it or keeps it on.
+            if (looking > 0) markPresent()
             updateStatus()
         }.also {
             it.minIntervalMs = if (dimmed) 300L else 500L
