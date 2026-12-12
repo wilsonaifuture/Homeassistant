@@ -33,7 +33,7 @@ jobs:
         with:
           name: TabletGuardSamsung-apk
           path: tabletguard-samsung/app/build/outputs/apk/debug/app-debug.apk
-      - name: Publish APK as the latest release
+      - name: Publish APK as a release (not marked latest)
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/tabletguard-samsung'
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |

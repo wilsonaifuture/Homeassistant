@@ -5,7 +5,6 @@ import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.content.Context
-import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.wifi.WifiManager
@@ -73,7 +72,9 @@ class MainActivity : ComponentActivity() {
         else WifiManager.WIFI_MODE_FULL_HIGH_PERF
 
     private fun loadDashboard() {
-        if (webAlive && !isDestroyed) web.loadUrl(prefs.dashboardUrl)
+        if (!webAlive || isDestroyed) return
+        loadHadError = false
+        web.loadUrl(prefs.dashboardUrl)
     }
 
     /** Stops all pending reloads, then removes and frees the WebView. Safe to call twice. */
@@ -174,9 +175,6 @@ class MainActivity : ComponentActivity() {
             override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
                 if (request.isForMainFrame && errorResponse.statusCode >= 500) markPageError()
             }
-            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-                loadHadError = false
-            }
             // A load that finished without any error means the dashboard is back.
             override fun onPageFinished(view: WebView, url: String?) {
                 if (!loadHadError && pageError) {
@@ -202,7 +200,7 @@ class MainActivity : ComponentActivity() {
                 return true
             }
         }
-        web.loadUrl(prefs.dashboardUrl)
+        loadDashboard()
 
         status.setOnLongClickListener { showSettings(); true }
         // Back never leaves the kiosk: it only goes back inside the web page.
@@ -328,7 +326,8 @@ class MainActivity : ComponentActivity() {
         fun field(hint: String, value: String, number: Boolean = false) = EditText(this).apply {
             this.hint = hint
             setText(value)
-            inputType = if (number) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_TEXT_VARIATION_URI
+            inputType = if (number) InputType.TYPE_CLASS_NUMBER
+                        else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         }
         fun label(text: String) = TextView(this).apply { this.text = text; setPadding(0, 24, 0, 0) }
 
@@ -374,10 +373,18 @@ class MainActivity : ComponentActivity() {
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Save") { _, _ ->
                 // Validate everything first; if anything is wrong, show why and save nothing.
+                fun validUrl(u: String) =
+                    (u.startsWith("http://", ignoreCase = true) || u.startsWith("https://", ignoreCase = true)) &&
+                        !Uri.parse(u).host.isNullOrBlank()
                 val newUrl = url.text.toString().trim()
-                if (!newUrl.startsWith("http://", ignoreCase = true) &&
-                    !newUrl.startsWith("https://", ignoreCase = true)) {
+                val newOnUrl = onUrl.text.toString().trim()
+                val newOffUrl = offUrl.text.toString().trim()
+                if (!validUrl(newUrl)) {
                     Toast.makeText(this, "Dashboard URL must start with http:// or https://", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                if ((newOnUrl.isNotEmpty() && !validUrl(newOnUrl)) || (newOffUrl.isNotEmpty() && !validUrl(newOffUrl))) {
+                    Toast.makeText(this, "Webhook URLs must be empty or start with http:// or https://. Nothing saved.", Toast.LENGTH_LONG).show()
                     return@setPositiveButton
                 }
                 // Empty or invalid numbers fall back to the CURRENT values, not to fixed defaults.
@@ -394,8 +401,8 @@ class MainActivity : ComponentActivity() {
                 prefs.lowPercent = newLow
                 prefs.highPercent = newHigh
                 prefs.maxTempC = newTemp
-                prefs.chargeOnUrl = onUrl.text.toString().trim()
-                prefs.chargeOffUrl = offUrl.text.toString().trim()
+                prefs.chargeOnUrl = newOnUrl
+                prefs.chargeOffUrl = newOffUrl
                 loadDashboard()
             }
             .setNegativeButton("Cancel", null)
