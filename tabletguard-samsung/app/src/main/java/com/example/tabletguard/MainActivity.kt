@@ -245,10 +245,11 @@ class MainActivity : ComponentActivity() {
                 faces > 0 -> "Face seen, not looking"
                 else -> "Nobody"
             }
-            if (looking > 0) markPresent()
+            // While dark, any face wakes the screen (fast); while awake, someone must be looking to keep it on.
+            if (looking > 0 || (dimmed && faces > 0)) markPresent()
             updateStatus()
         }.also {
-            it.minIntervalMs = if (dimmed) 2000L else 500L
+            it.minIntervalMs = if (dimmed) 300L else 500L
             it.start()
         }
     }
@@ -283,8 +284,11 @@ class MainActivity : ComponentActivity() {
     private fun goDark() {
         dimmed = true
         dim.visibility = View.VISIBLE
-        setBrightness(0.01f) // lowest backlight; camera keeps watching
-        presence?.minIntervalMs = 2000L // dark: about 1 frame per 2 s is enough
+        setBrightness(0f) // backlight as low as it goes; camera keeps watching
+        presence?.minIntervalMs = 300L // dark: check ~3x a second so it wakes quickly
+        // Save battery: stop the dashboard drawing and running JavaScript while nobody
+        // can see it. The HA page reconnects by itself when it resumes.
+        if (webAlive) { web.onPause(); web.pauseTimers() }
     }
 
     private fun wakeUp() {
@@ -292,6 +296,7 @@ class MainActivity : ComponentActivity() {
         dim.visibility = View.GONE
         setBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) // back to system brightness
         presence?.minIntervalMs = 500L // awake: about 2 frames per second
+        if (webAlive) { web.resumeTimers(); web.onResume() }
     }
 
     private fun setBrightness(value: Float) {
@@ -440,7 +445,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (webAlive) web.onResume()
+        // Stay paused if the screen is dark; wakeUp() resumes the page.
+        if (webAlive && !dimmed) { web.resumeTimers(); web.onResume() }
         hideSystemBars()
     }
 

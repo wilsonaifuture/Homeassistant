@@ -26,7 +26,7 @@ Long-press the status chip in the bottom-right corner to open **Settings**.
   when the network comes back, and from a 5-minute watchdog. The chip shows "HA unreachable - retrying".
 - Video (doorbell live view) starts without a tap. The web page is paused and resumed with the
   app and freed when the app closes. Repeated web renderer crashes cause a 60 second pause, not a loop.
-- Camera: small 320x240 frames, about 2 analyses per second (about 1 per 2 seconds while dark),
+- Camera: 640x480 frames, about 2 analyses per second (about 3 per second while dark, and any face wakes it),
   clean shutdown, and a visible "Camera error" message instead of a silent failure.
 - Charge control: only HTTP 2xx counts as success, failures are retried after 60 seconds, stale
   answers are ignored, and the chip shows "plug ERR" while the plug cannot be reached.

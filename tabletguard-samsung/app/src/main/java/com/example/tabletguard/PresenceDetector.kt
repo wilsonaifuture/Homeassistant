@@ -37,7 +37,7 @@ class PresenceDetector(
         FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
             .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL) // eye-open probability
-            .setMinFaceSize(0.12f)
+            .setMinFaceSize(0.10f)
             .build()
     )
     private var lastAnalyzed = 0L
@@ -61,7 +61,7 @@ class PresenceDetector(
                     val selector = ResolutionSelector.Builder()
                         .setResolutionStrategy(
                             ResolutionStrategy(
-                                Size(320, 240),
+                                Size(640, 480), // 320x240 is too small to find a face across the room
                                 ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
                             )
                         )
