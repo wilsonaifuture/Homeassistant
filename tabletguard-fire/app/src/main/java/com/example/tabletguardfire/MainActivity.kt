@@ -20,6 +20,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
+import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -30,6 +31,7 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -117,6 +119,9 @@ class MainActivity : ComponentActivity() {
     private var lastSeenAt = SystemClock.elapsedRealtime()
     private var dimmed = false
     private var lookingStreak = 0
+    private lateinit var cookingAlarm: CookingAlarm
+    // True while HA's timer.cooking_timer is running (reported by TIMER_JS).
+    private var timerActive = false
     private var batteryText = "Battery …"
     private var faceText = "Camera starting…"
 
@@ -147,6 +152,17 @@ class MainActivity : ComponentActivity() {
         web = findViewById(R.id.web)
         status = findViewById(R.id.status)
         dim = findViewById(R.id.dim)
+        cookingAlarm = CookingAlarm(this, web.parent as FrameLayout) {
+            // "Tap to stop": also turn the HA helper off so the dashboard knows.
+            if (webAlive) web.evaluateJavascript(STOP_ALARM_JS, null)
+        }
+        // The page tells us about the cooking timer through window.TabletGuard.
+        web.addJavascriptInterface(object {
+            @JavascriptInterface
+            fun timerState(active: Boolean, alarm: Boolean) {
+                runOnUiThread { onTimerState(active, alarm) }
+            }
+        }, "TabletGuard")
 
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
@@ -168,6 +184,7 @@ class MainActivity : ComponentActivity() {
             override fun onPageFinished(view: WebView, url: String?) {
                 if (prefs.fullScreen) view.evaluateJavascript(HIDE_HA_CHROME_JS, null)
                 applyZoom(view)
+                view.evaluateJavascript(TIMER_JS, null)
                 if (!loadHadError && pageError) {
                     pageError = false
                     updateStatus()
@@ -251,9 +268,20 @@ class MainActivity : ComponentActivity() {
     private val idleCheck = object : Runnable {
         override fun run() {
             val idleMs = SystemClock.elapsedRealtime() - lastSeenAt
-            if (!dimmed && idleMs > prefs.idleSeconds * 1000L) goDark()
+            if (!dimmed && !cookingAlarm.ringing && idleMs > prefs.idleSeconds * 1000L) goDark()
             updateStatus() // refresh the countdown every second
             handler.postDelayed(this, 1000)
+        }
+    }
+
+    /** Cooking timer news from the page: ring when HA's alarm helper turns on. */
+    private fun onTimerState(active: Boolean, alarm: Boolean) {
+        timerActive = active
+        if (alarm) {
+            markPresent() // wake the screen
+            cookingAlarm.start()
+        } else {
+            cookingAlarm.stop()
         }
     }
 
@@ -269,7 +297,8 @@ class MainActivity : ComponentActivity() {
         setBrightness(0f) // backlight as low as it goes; camera keeps watching
         // Save battery: stop the dashboard drawing and running JavaScript while nobody
         // can see it. The HA page reconnects by itself when it resumes.
-        if (webAlive) { web.onPause(); web.pauseTimers() }
+        // ...but not while the cooking timer runs: the page must stay awake to see it finish.
+        if (webAlive && !timerActive) { web.onPause(); web.pauseTimers() }
     }
 
     private fun wakeUp() {
@@ -427,6 +456,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        cookingAlarm.stop()
         handler.removeCallbacks(idleCheck)
         handler.removeCallbacks(reloadPage)
         handler.removeCallbacks(reloadIfError)
@@ -492,6 +522,42 @@ class MainActivity : ComponentActivity() {
   }
   apply();
   setInterval(apply, 1000);
+})();
+"""
+
+        /**
+         * Watches HA's cooking timer once a second and tells the app (window.TabletGuard)
+         * when timer.cooking_timer starts/stops or input_boolean.kitchen_timer_alarm
+         * turns on/off. Reads the states HA already has in the page, so no token is needed.
+         */
+        private const val TIMER_JS = """
+(function () {
+  if (window.__tgTimer) return;
+  window.__tgTimer = true;
+  var last = '';
+  setInterval(function () {
+    try {
+      var ha = document.querySelector('home-assistant');
+      var st = ha && ha.hass && ha.hass.states;
+      if (!st || !window.TabletGuard) return;
+      var t = st['timer.cooking_timer'];
+      var a = st['input_boolean.kitchen_timer_alarm'];
+      var active = !!t && t.state === 'active';
+      var alarm = !!a && a.state === 'on';
+      var key = active + '/' + alarm;
+      if (key !== last) { last = key; window.TabletGuard.timerState(active, alarm); }
+    } catch (e) {}
+  }, 1000);
+})();
+"""
+
+        /** "Tap to stop": turn HA's alarm helper off. */
+        private const val STOP_ALARM_JS = """
+(function () {
+  try {
+    document.querySelector('home-assistant').hass.callService('input_boolean', 'turn_off',
+      { entity_id: 'input_boolean.kitchen_timer_alarm' });
+  } catch (e) {}
 })();
 """
 
