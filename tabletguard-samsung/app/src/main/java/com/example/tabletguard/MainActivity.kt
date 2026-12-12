@@ -24,6 +24,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -333,6 +334,10 @@ class MainActivity : ComponentActivity() {
             setText(value)
             inputType = if (number) InputType.TYPE_CLASS_NUMBER
                         else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            // The kiosk dialog sometimes doesn't open the keyboard by itself, so ask for it
+            // whenever a field is focused or tapped.
+            setOnFocusChangeListener { v, hasFocus -> if (hasFocus) showKeyboard(v) }
+            setOnClickListener { v -> showKeyboard(v) }
         }
         fun label(text: String) = TextView(this).apply { this.text = text; setPadding(0, 24, 0, 0) }
 
@@ -357,6 +362,11 @@ class MainActivity : ComponentActivity() {
             setPadding(48, 16, 48, 16)
             addView(TextView(this@MainActivity).apply { text = versionLine })
             addView(label("Dashboard URL")); addView(url)
+            // No typing needed: open the wanted dashboard in HA first, then press this.
+            addView(Button(this@MainActivity).apply {
+                text = "Use the page shown now"
+                setOnClickListener { if (webAlive) web.url?.let { url.setText(it) } }
+            })
             addView(label("Go dark after N seconds with nobody looking")); addView(idle)
             addView(label("Charger ON at or below %")); addView(low)
             addView(label("Charger OFF at or above %")); addView(high)
@@ -412,6 +422,22 @@ class MainActivity : ComponentActivity() {
             }
             .setNegativeButton("Cancel", null)
             .show()
+            .also { dialog ->
+                // Make sure the dialog may take keyboard input and moves up for the keyboard.
+                dialog.window?.clearFlags(
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+                )
+                dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            }
+    }
+
+    private fun showKeyboard(v: View) {
+        v.post {
+            v.requestFocus()
+            (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+                .showSoftInput(v, InputMethodManager.SHOW_IMPLICIT)
+        }
     }
 
     /** Opens this app's info page, where Battery -> "Unrestricted" can be chosen. */
