@@ -469,14 +469,18 @@ class MainActivity : ComponentActivity() {
     if (!main) return;
     addStyle(main, ':host{--ha-sidebar-width:0px!important;--ha-top-app-bar-width:100%!important}' +
       ' ha-sidebar{display:none!important}');
-    var lovelace = main.querySelector('ha-drawer partial-panel-resolver ha-panel-lovelace') ||
-      main.querySelector('ha-panel-lovelace');
-    var root = sr(lovelace);
-    root = root && sr(root.querySelector('hui-root'));
-    // Hide the top bar ("Kitchen" title, search, Assist) and remove the space it used.
-    addStyle(root, ':host{--header-height:0px!important}' +
-      ' .header{display:none!important}' +
-      ' hui-view-container{padding-top:0!important}');
+    // Every dashboard panel (Overview home panel, normal dashboards) draws its top bar
+    // inside a "hui-root" element, so look inside whatever panel is open.
+    var resolver = main.querySelector('partial-panel-resolver');
+    var panels = resolver ? resolver.children : [];
+    for (var i = 0; i < panels.length; i++) {
+      var root = sr(panels[i]);
+      root = root && sr(root.querySelector('hui-root'));
+      // Hide the top bar (title, search, Assist) and remove the space it used.
+      addStyle(root, ':host{--header-height:0px!important}' +
+        ' .header{display:none!important}' +
+        ' hui-view-container{padding-top:0!important}');
+    }
   }
   apply();
   setInterval(apply, 1000);
