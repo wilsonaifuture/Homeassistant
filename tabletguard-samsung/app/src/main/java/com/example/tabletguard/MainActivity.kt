@@ -136,8 +136,10 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // Show over the lock screen and dismiss it if there is no PIN
         // (so the kiosk comes straight back after a reboot).
-        setShowWhenLocked(true)
-        setTurnScreenOn(true)
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
         (getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).requestDismissKeyguard(this, null)
         // Keep Wi-Fi up (and low-latency) so the dashboard and the smart-plug webhook
         // still work while the screen is dark. Released in onDestroy.
