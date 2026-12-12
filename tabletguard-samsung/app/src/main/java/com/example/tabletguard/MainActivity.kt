@@ -33,6 +33,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -178,6 +179,7 @@ class MainActivity : ComponentActivity() {
             }
             // A load that finished without any error means the dashboard is back.
             override fun onPageFinished(view: WebView, url: String?) {
+                if (prefs.fullScreen) view.evaluateJavascript(HIDE_HA_CHROME_JS, null)
                 if (!loadHadError && pageError) {
                     pageError = false
                     updateStatus()
@@ -356,11 +358,16 @@ class MainActivity : ComponentActivity() {
         val temp = field("42", prefs.maxTempC.toString(), true)
         val onUrl = field("http://10.127.1.248/api/webhook/samsung_charge_on", prefs.chargeOnUrl)
         val offUrl = field("http://10.127.1.248/api/webhook/samsung_charge_off", prefs.chargeOffUrl)
+        val fullScreen = CheckBox(this).apply {
+            text = "Full screen (hide the HA sidebar and top bar)"
+            isChecked = prefs.fullScreen
+        }
 
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 16, 48, 16)
             addView(TextView(this@MainActivity).apply { text = versionLine })
+            addView(fullScreen)
             addView(label("Dashboard URL")); addView(url)
             // No typing needed: open the wanted dashboard in HA first, then press this.
             addView(Button(this@MainActivity).apply {
@@ -418,6 +425,11 @@ class MainActivity : ComponentActivity() {
                 prefs.maxTempC = newTemp
                 prefs.chargeOnUrl = newOnUrl
                 prefs.chargeOffUrl = newOffUrl
+                if (prefs.fullScreen && !fullScreen.isChecked && webAlive) {
+                    // Turning full screen off: bring HA's sidebar back (takes effect on the reload below).
+                    web.evaluateJavascript(SHOW_HA_CHROME_JS, null)
+                }
+                prefs.fullScreen = fullScreen.isChecked
                 loadDashboard()
             }
             .setNegativeButton("Cancel", null)
@@ -496,5 +508,45 @@ class MainActivity : ComponentActivity() {
     companion object {
         // Renderer crash times; lives in the companion so it survives recreate().
         private val crashTimes = ArrayList<Long>()
+
+        /**
+         * Hides Home Assistant's sidebar and top bar (like the "kiosk mode" add-on, but
+         * built in). Safe to run many times. It keeps re-applying every second because
+         * HA redraws these parts when you change view. If HA changes its page layout in
+         * a future version, this simply does nothing and HA looks normal.
+         */
+        private const val HIDE_HA_CHROME_JS = """
+(function () {
+  try { localStorage.setItem('dockedSidebar', '"always_hidden"'); } catch (e) {}
+  if (window.__tgFullScreen) return;
+  window.__tgFullScreen = true;
+  function addStyle(root, css) {
+    if (!root || root.querySelector('#tg-full')) return;
+    var s = document.createElement('style');
+    s.id = 'tg-full';
+    s.textContent = css;
+    root.appendChild(s);
+  }
+  function sr(el) { return el && el.shadowRoot; }
+  function apply() {
+    var main = sr(document.querySelector('home-assistant'));
+    main = main && sr(main.querySelector('home-assistant-main'));
+    if (!main) return;
+    addStyle(main, 'ha-sidebar{display:none!important} ha-drawer{--mdc-drawer-width:0px!important}');
+    var lovelace = main.querySelector('ha-panel-lovelace');
+    var root = sr(lovelace);
+    root = root && sr(root.querySelector('hui-root'));
+    addStyle(root, '.header,.toolbar,app-header{display:none!important}' +
+      ' :host{--header-height:0px!important}' +
+      ' #view{padding-top:0!important;margin-top:0!important;min-height:100vh!important}');
+  }
+  apply();
+  setInterval(apply, 1000);
+})();
+"""
+
+        /** Undo for HIDE_HA_CHROME_JS: let HA show its sidebar again after the reload. */
+        private const val SHOW_HA_CHROME_JS =
+            "try { localStorage.setItem('dockedSidebar', '\"docked\"'); } catch (e) {}"
     }
 }
