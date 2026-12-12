@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// CI passes VERSION_CODE (run number + 100) so every build is newer than the last.
+val appVersionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 3
+
 android {
     namespace = "com.example.tabletguardfire"
     compileSdk = 35
@@ -11,12 +14,34 @@ android {
         applicationId = "com.example.tabletguardfire"
         minSdk = 28 // Fire OS 7 (Fire HD 8, 10th gen) = Android 9
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = appVersionCode
+        versionName = "1.2.$appVersionCode"
+    }
+
+    // One fixed key for every build, so a new APK installs over the old one and keeps settings.
+    // The key is NOT in this public repo: CI writes it from the GitHub secrets
+    // TABLETGUARD_KEYSTORE_B64 / TABLETGUARD_KEYSTORE_PASSWORD and sets these env vars.
+    // Without them (e.g. a local Android Studio build) the normal debug key is used.
+    val ksPath = System.getenv("TG_KEYSTORE_PATH")
+    val ksPass = System.getenv("TG_KEYSTORE_PASSWORD")
+    val useFixedKey = !ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && file(ksPath).exists()
+    signingConfigs {
+        if (useFixedKey) {
+            create("fixed") {
+                storeFile = file(ksPath!!)
+                storePassword = ksPass
+                keyAlias = "tabletguard"
+                keyPassword = ksPass
+            }
+        }
     }
 
     buildTypes {
-        release { isMinifyEnabled = false }
+        debug { if (useFixedKey) signingConfig = signingConfigs.getByName("fixed") }
+        release {
+            isMinifyEnabled = false
+            if (useFixedKey) signingConfig = signingConfigs.getByName("fixed")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

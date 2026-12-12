@@ -29,17 +29,26 @@ tablet without conflict. The two Fire tablets can each run the Fire version.
 
 ## Install on each Fire HD 8
 
-1. **Turn on developer mode:** go to Settings → Device Options → About Fire Tablet and tap
-   **Serial Number** 7 times.
-2. Go to Settings → Device Options → **Developer Options** and turn on **Enable ADB**.
-3. Connect the tablet to your computer by USB-C, then tap **Allow** for USB debugging on the tablet.
-4. In **Android Studio**, open this `TabletGuardFire` folder. Choose the Fire tablet in the
-   device list and press **Run ▶**.
-   The other option is **Build → Build APK(s)**. Then on the computer, run:
-   `adb install app/build/outputs/apk/debug/app-debug.apk`
-   (Or copy the APK to the tablet, open it with **Files**, and allow "unknown apps" for Files.)
-5. When the app asks for **Camera** permission, allow it.
-6. Repeat for the second tablet.
+1. On the tablet, open **Silk** (the browser) and download the latest APK from:
+   `https://github.com/wilsonaifuture/Homeassistant/releases/download/tabletguard-fire/TabletGuardFire.apk`
+2. Open the downloaded file (Silk's download list or the **Files** app). If asked, allow
+   "install unknown apps" for Silk or Files, then tap **Install**.
+3. **Open the app once** after installing and allow **Camera**. Android does not deliver
+   boot events to an app that has never been opened, so without this it will not start itself
+   after a reboot.
+
+**Updating:** from version 1.2 on, every build is signed with the same fixed key. A new APK
+installs **over the top** of the old one and keeps your settings, and the app reopens by
+itself right after the upgrade. Moving from **1.1** is the one exception: 1.1 used a different
+key, so **uninstall it once** first (settings will reset to the defaults).
+
+The key itself is kept out of this public repo. The build reads it from two GitHub Actions
+secrets, `TABLETGUARD_KEYSTORE_B64` (the .jks file in base64) and `TABLETGUARD_KEYSTORE_PASSWORD`
+(alias `tabletguard`). Without them the build still works but uses a random debug key.
+
+Alternative for developers: enable Developer Options and **ADB** (Settings, Device Options,
+About Fire Tablet, tap **Serial Number** 7 times), then run
+`adb install -r TabletGuardFire.apk` from a computer.
 
 ## Recommended Fire settings
 
@@ -55,10 +64,11 @@ tablet without conflict. The two Fire tablets can each run the Fire version.
 
 In the app's settings, enter:
 
-- ON URL: `http://<HA-IP>:8123/api/webhook/fire1_charge_on`
-- OFF URL: `http://<HA-IP>:8123/api/webhook/fire1_charge_off`
+- ON URL: `http://10.127.1.248/api/webhook/fire1_charge_on`
+- OFF URL: `http://10.127.1.248/api/webhook/fire1_charge_off`
 
-Use `fire2_…` for the second tablet so each tablet controls its own plug:
+(Home Assistant is on port 80 here, so no `:8123`.) The app's default is `fire2_…`, which is
+the kitchen tablet. Use `fire1_…` and `fire2_…` so each tablet controls its own plug:
 
 ```yaml
 - alias: Fire 1 charge ON
@@ -72,6 +82,20 @@ Use `fire2_…` for the second tablet so each tablet controls its own plug:
 
 Any other service that accepts an HTTP POST also works, such as Shelly, Tasmota,
 Node-RED or IFTTT. Each call sends this body: `{"action":"on|off","battery":NN}`.
+
+## Changes in 1.2
+
+- Fixed signing key and an increasing version number, so updates install over the old app.
+- The app reopens itself right after an upgrade (and after boot).
+- The dashboard reloads when Home Assistant returns an HTTP 5xx error, when the network comes
+  back, and from a 5-minute watchdog. The status chip shows "HA unreachable - retrying".
+- The web page is paused and resumed with the app, and freed when the app closes.
+- Repeated web renderer crashes no longer cause a restart loop (a 60 second pause after 3 crashes).
+- Camera: lower analysis resolution (less CPU and heat), clean shutdown, and a visible
+  "Camera error" message instead of a silent failure.
+- Charge control: only HTTP 2xx counts as success, failed webhooks are retried after 60 seconds,
+  and the chip shows "plug ERR" while the plug cannot be reached.
+- Settings: shows the installed version and refuses a dashboard URL that is not http(s).
 
 ## Limits
 

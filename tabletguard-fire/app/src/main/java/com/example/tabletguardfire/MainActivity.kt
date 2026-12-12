@@ -5,6 +5,9 @@ import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.wifi.WifiManager
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -12,13 +15,16 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
+import android.util.Log
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
@@ -29,6 +35,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -52,6 +59,36 @@ class MainActivity : ComponentActivity() {
     private var wifiLock: WifiManager.WifiLock? = null
 
     private val reloadPage = Runnable { web.loadUrl(prefs.dashboardUrl) }
+
+    // True while the dashboard page failed to load (HA down, Wi-Fi gone, HTTP 5xx).
+    private var pageError = false
+    // True if the load that is running right now has already hit an error.
+    private var loadHadError = false
+
+    private var connectivity: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    // Network came back: reload, but only if the page was in error.
+    private val reloadIfError = Runnable { if (pageError) web.loadUrl(prefs.dashboardUrl) }
+
+    /** Every 5 minutes: if the page is still in error, try again (cheap safety net). */
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (pageError) web.loadUrl(prefs.dashboardUrl)
+            handler.postDelayed(this, 5 * 60_000L)
+        }
+    }
+
+    private val recreateLater = Runnable { if (!isFinishing && !isDestroyed) recreate() }
+
+    /** Marks the main page as failed, shows it on the chip and retries in 15 s. */
+    private fun markPageError() {
+        loadHadError = true
+        pageError = true
+        updateStatus()
+        handler.removeCallbacks(reloadPage)
+        handler.postDelayed(reloadPage, 15_000)
+    }
 
     private var lastSeenAt = SystemClock.elapsedRealtime()
     private var dimmed = false
@@ -96,15 +133,33 @@ class MainActivity : ComponentActivity() {
             // HA restarting or Wi-Fi dropping shows an error page; try again every 15 s
             // instead of staying stuck on it.
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (request.isForMainFrame) {
-                    handler.removeCallbacks(reloadPage)
-                    handler.postDelayed(reloadPage, 15_000)
+                if (request.isForMainFrame) markPageError()
+            }
+            // The server answered but with a server error (for example 502 while HA restarts).
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
+                if (request.isForMainFrame && errorResponse.statusCode >= 500) markPageError()
+            }
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                loadHadError = false
+            }
+            // A load that finished without any error means the dashboard is back.
+            override fun onPageFinished(view: WebView, url: String?) {
+                if (!loadHadError && pageError) {
+                    pageError = false
+                    updateStatus()
                 }
             }
             // If the page's renderer crashes (low memory), restart the app screen
-            // instead of letting the whole app close.
+            // instead of letting the whole app close. If it keeps crashing
+            // (more than 3 times in 10 minutes) wait a minute first so we do not spin.
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                recreate()
+                val now = SystemClock.elapsedRealtime()
+                synchronized(crashTimes) {
+                    crashTimes.add(now)
+                    crashTimes.removeAll { now - it > 10 * 60_000L }
+                }
+                val tooMany = synchronized(crashTimes) { crashTimes.size > 3 }
+                if (tooMany) handler.postDelayed(recreateLater, 60_000) else recreate()
                 return true
             }
         }
@@ -117,6 +172,26 @@ class MainActivity : ComponentActivity() {
         })
         hideSystemBars()
 
+        // When Wi-Fi / network returns, reload the dashboard if it was showing an error.
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                // Called on a background thread: hop to the main thread, wait 3 s for the link to settle.
+                handler.post {
+                    handler.removeCallbacks(reloadIfError)
+                    handler.postDelayed(reloadIfError, 3_000)
+                }
+            }
+        }
+        try {
+            cm.registerDefaultNetworkCallback(cb)
+            connectivity = cm
+            networkCallback = cb
+        } catch (e: Exception) {
+            Log.w("MainActivity", "Network callback failed: $e")
+        }
+        handler.postDelayed(watchdog, 5 * 60_000L)
+
         battery = BatteryController(this, prefs) { batteryText = it; updateStatus() }.also { it.start() }
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
@@ -128,7 +203,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startPresence() {
-        presence = PresenceDetector(this) { faces, looking ->
+        presence = PresenceDetector(this, onError = { faceText = it; updateStatus() }) { faces, looking ->
             faceText = when {
                 looking > 0 -> "👀 $looking looking"
                 faces > 0 -> "Face seen, not looking"
@@ -178,7 +253,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateStatus() {
-        status.text = "$batteryText\n$faceText"
+        val third = if (pageError) "\nHA unreachable – retrying" else ""
+        status.text = "$batteryText\n$faceText$third"
     }
 
     private fun hideSystemBars() {
@@ -200,6 +276,14 @@ class MainActivity : ComponentActivity() {
         }
         fun label(text: String) = TextView(this).apply { this.text = text; setPadding(0, 24, 0, 0) }
 
+        // Read-only info line: which build is installed.
+        val versionLine = try {
+            val info = packageManager.getPackageInfo(packageName, 0)
+            "Version ${info.versionName} (${PackageInfoCompat.getLongVersionCode(info)})"
+        } catch (e: Exception) {
+            "Version unknown"
+        }
+
         val url = field("https://…", prefs.dashboardUrl)
         val idle = field("60", prefs.idleSeconds.toString(), true)
         val low = field("20", prefs.lowPercent.toString(), true)
@@ -211,6 +295,7 @@ class MainActivity : ComponentActivity() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 16, 48, 16)
+            addView(TextView(this@MainActivity).apply { text = versionLine })
             addView(label("Dashboard URL")); addView(url)
             addView(label("Go dark after N seconds with nobody looking")); addView(idle)
             addView(label("Charger ON at or below %")); addView(low)
@@ -224,7 +309,12 @@ class MainActivity : ComponentActivity() {
             .setTitle("TabletGuard Fire settings")
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Save") { _, _ ->
-                prefs.dashboardUrl = url.text.toString().trim()
+                // Only accept a real web address; otherwise keep the old one.
+                val newUrl = url.text.toString().trim()
+                if (newUrl.startsWith("http://", ignoreCase = true) ||
+                    newUrl.startsWith("https://", ignoreCase = true)) {
+                    prefs.dashboardUrl = newUrl
+                }
                 prefs.idleSeconds = idle.text.toString().toIntOrNull()?.coerceAtLeast(5) ?: 60
                 prefs.lowPercent = low.text.toString().toIntOrNull()?.coerceIn(5, 95) ?: 20
                 prefs.highPercent = high.text.toString().toIntOrNull()?.coerceIn(prefs.lowPercent + 5, 100) ?: 80
@@ -237,12 +327,37 @@ class MainActivity : ComponentActivity() {
             .show()
     }
 
+    override fun onPause() {
+        web.onPause()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        web.onResume()
+        hideSystemBars()
+    }
+
     override fun onDestroy() {
         handler.removeCallbacks(idleCheck)
         handler.removeCallbacks(reloadPage)
-        battery?.stop()
+        handler.removeCallbacks(reloadIfError)
+        handler.removeCallbacks(watchdog)
+        handler.removeCallbacks(recreateLater)
+        try {
+            networkCallback?.let { connectivity?.unregisterNetworkCallback(it) }
+        } catch (_: Exception) {}
         presence?.stop()
+        battery?.stop()
         wifiLock?.release()
+        // Free the WebView (it holds a lot of memory on this tablet).
+        (web.parent as? ViewGroup)?.removeView(web)
+        web.destroy()
         super.onDestroy()
+    }
+
+    companion object {
+        // Renderer crash times; lives in the companion so it survives recreate().
+        private val crashTimes = ArrayList<Long>()
     }
 }

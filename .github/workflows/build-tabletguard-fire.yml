@@ -5,6 +5,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+concurrency:
+  group: tabletguard-fire-release
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -13,14 +16,27 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
       - working-directory: tabletguard-fire
-        run: chmod +x gradlew && ./gradlew --no-daemon assembleDebug
+        env:
+          KS_B64: ${{ secrets.TABLETGUARD_KEYSTORE_B64 }}
+          TG_KEYSTORE_PASSWORD: ${{ secrets.TABLETGUARD_KEYSTORE_PASSWORD }}
+        # GitHub expressions cannot add numbers, so the shell does run_number + 100.
+        run: |
+          export VERSION_CODE=$((GITHUB_RUN_NUMBER + 100))
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/tabletguard.jks"
+            export TG_KEYSTORE_PATH="$RUNNER_TEMP/tabletguard.jks"
+          else
+            echo "::warning::No TABLETGUARD_KEYSTORE_B64 secret: APK signed with a random debug key (updates need uninstall)"
+          fi
+          chmod +x gradlew && ./gradlew --no-daemon assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: TabletGuardFire-apk
           path: tabletguard-fire/app/build/outputs/apk/debug/app-debug.apk
       - name: Publish APK as the latest release
+        if: github.ref == 'refs/heads/main'
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           cp tabletguard-fire/app/build/outputs/apk/debug/app-debug.apk TabletGuardFire.apk
           gh release delete tabletguard-fire --yes --cleanup-tag || true
-          gh release create tabletguard-fire TabletGuardFire.apk --title "TabletGuard Fire" --notes "Kiosk app for the kitchen Fire HD 8 Plus. Built from ${{ github.sha }}." --latest
+          gh release create tabletguard-fire TabletGuardFire.apk --target ${{ github.sha }} --title "TabletGuard Fire" --notes "Kiosk app for the kitchen Fire HD 8 Plus. Built from ${{ github.sha }}." --latest
