@@ -83,6 +83,47 @@ the kitchen tablet. Use `fire1_…` and `fire2_…` so each tablet controls its 
 Any other service that accepts an HTTP POST also works, such as Shelly, Tasmota,
 Node-RED or IFTTT. Each call sends this body: `{"action":"on|off","battery":NN}`.
 
+## Tablet status in Home Assistant
+
+In settings, **Webhook for tablet status** defaults to
+`http://10.127.1.248/api/webhook/fire2_status` (empty = off). The app POSTs JSON like
+`{"battery":72,"charging":true,"temperature":31.5,"plug_error":false,"night":false,"screen_on":true,"page_error":false,"version":"1.2.105"}`.
+Add this to `configuration.yaml` to get sensors:
+
+```yaml
+template:
+  - triggers:
+      - trigger: webhook
+        webhook_id: fire2_status
+        allowed_methods: [POST]
+        local_only: true
+    sensor:
+      - name: Kitchen tablet battery
+        unique_id: kitchen_tablet_battery
+        state: "{{ trigger.json.battery }}"
+        unit_of_measurement: "%"
+        device_class: battery
+      - name: Kitchen tablet temperature
+        unique_id: kitchen_tablet_temperature
+        state: "{{ trigger.json.temperature }}"
+        unit_of_measurement: "°C"
+        device_class: temperature
+    binary_sensor:
+      - name: Kitchen tablet charging
+        unique_id: kitchen_tablet_charging
+        state: "{{ trigger.json.charging }}"
+        device_class: battery_charging
+      - name: Kitchen tablet plug error
+        unique_id: kitchen_tablet_plug_error
+        state: "{{ trigger.json.plug_error }}"
+        device_class: problem
+      - name: Kitchen tablet online
+        unique_id: kitchen_tablet_online
+        state: "true"
+        device_class: connectivity
+        auto_off: "00:15:00"
+```
+
 ## Changes in 1.2
 
 - Fixed signing key and an increasing version number, so updates install over the old app.
@@ -96,6 +137,14 @@ Node-RED or IFTTT. Each call sends this body: `{"action":"on|off","battery":NN}`
 - Charge control: only HTTP 2xx counts as success, failed webhooks are retried after 60 seconds,
   and the chip shows "plug ERR" while the plug cannot be reached.
 - Settings: shows the installed version and refuses a dashboard URL that is not http(s).
+- Night mode (default 23:00 to 06:00): the camera is switched off to save battery and the
+  screen stays dark. A touch still wakes it for the usual idle time. The chip shows "Night mode".
+- The tablet reports its status to Home Assistant (battery, charging, temperature, plug error,
+  night, screen on, page error, version) every 5 minutes and when the battery % changes.
+- Emergency alerts: when a listed entity turns on (default
+  `binary_sensor.basement_water_leak`), the screen wakes, even at night, and a red alarm
+  overlay with sound shows until you tap it. While alert entities are set, the dashboard is
+  not paused when the screen is dark, which uses more battery.
 
 ## Limits
 

@@ -15,7 +15,10 @@ import android.widget.FrameLayout
 import android.widget.TextView
 
 /**
- * Loud cooking-timer alarm on the tablet itself.
+ * Loud alarm on the tablet itself, used for the cooking timer and for emergency alerts
+ * (water leak, doorbell). start(message) sets the text shown on the big red overlay.
+ *
+ * Cooking timer:
  *
  * Home Assistant turns input_boolean.kitchen_timer_alarm ON when timer.cooking_timer
  * finishes. The page JavaScript (see MainActivity.TIMER_JS) tells us, and we:
@@ -36,8 +39,11 @@ class CookingAlarm(
     var ringing = false
         private set
 
+    /** Called when the alarm stops by itself after 3 minutes (not when tapped). */
+    var onAutoStopped: (() -> Unit)? = null
+
     private val overlay = TextView(ctx).apply {
-        text = "⏰  Timer done\n\nTap to stop"
+        text = ""
         textSize = 48f
         setTextColor(Color.WHITE)
         setBackgroundColor(Color.argb(235, 200, 40, 40))
@@ -50,7 +56,10 @@ class CookingAlarm(
         }
     }
 
-    private val autoStop = Runnable { stop() }
+    private val autoStop = Runnable {
+        stop()
+        onAutoStopped?.invoke()
+    }
 
     init {
         root.addView(
@@ -62,7 +71,9 @@ class CookingAlarm(
         )
     }
 
-    fun start() {
+    /** Starts the overlay and sound. If it is already ringing, only the text changes. */
+    fun start(message: String) {
+        overlay.text = message
         if (ringing) return
         ringing = true
         overlay.visibility = View.VISIBLE

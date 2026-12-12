@@ -40,6 +40,13 @@ class BatteryController(
     private var lastPlugged = false
     private var lastTempC = 0f
 
+    /** A copy of the battery state for reporting to Home Assistant. */
+    data class Snapshot(val pct: Int, val plugged: Boolean, val tempC: Float, val plugError: Boolean)
+
+    /** Latest battery state, or null before the first battery broadcast. Main thread only. */
+    fun snapshot(): Snapshot? =
+        if (haveState) Snapshot(lastPct, lastPlugged, lastTempC, lastFailed) else null
+
     private val retry = Runnable { evaluate() }
 
     private val receiver = object : BroadcastReceiver() {

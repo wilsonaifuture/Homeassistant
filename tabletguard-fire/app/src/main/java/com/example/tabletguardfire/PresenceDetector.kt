@@ -48,6 +48,8 @@ class PresenceDetector(
     @Volatile private var stopped = false
     private var provider: ProcessCameraProvider? = null
     private var analysis: ImageAnalysis? = null
+    // True while the camera is switched off on purpose (night mode). Main thread only.
+    private var paused = false
 
     fun start() {
         try {
@@ -71,10 +73,11 @@ class PresenceDetector(
                         .build()
                     a.setAnalyzer(executor) { analyze(it) }
                     p.unbindAll()
-                    // Bound to the activity lifecycle: camera stops automatically when the app is paused.
-                    p.bindToLifecycle(activity, CameraSelector.DEFAULT_FRONT_CAMERA, a)
                     provider = p
                     analysis = a
+                    // Bound to the activity lifecycle: camera stops automatically when the app is paused.
+                    // If pause() was called before the camera was ready, stay unbound.
+                    if (!paused) p.bindToLifecycle(activity, CameraSelector.DEFAULT_FRONT_CAMERA, a)
                 } catch (e: Exception) {
                     Log.w(TAG, "Camera setup failed: $e")
                     onError("Camera error (touch only)")
@@ -111,6 +114,32 @@ class PresenceDetector(
         } catch (e: Exception) {
             Log.w(TAG, "Face detection failed: $e")
             proxy.close()
+        }
+    }
+
+    /** Switches the camera off (night mode). Main thread. Safe to call before the camera is ready. */
+    fun pause() {
+        paused = true
+        if (stopped) return
+        try {
+            val a = analysis ?: return
+            val p = provider ?: return
+            if (p.isBound(a)) p.unbind(a)
+        } catch (e: Exception) {
+            Log.w(TAG, "Camera pause failed: $e")
+        }
+    }
+
+    /** Switches the camera back on after pause(). Main thread. Does nothing before the camera is ready. */
+    fun resume() {
+        paused = false
+        if (stopped) return
+        try {
+            val a = analysis ?: return
+            val p = provider ?: return
+            if (!p.isBound(a)) p.bindToLifecycle(activity, CameraSelector.DEFAULT_FRONT_CAMERA, a)
+        } catch (e: Exception) {
+            Log.w(TAG, "Camera resume failed: $e")
         }
     }
 

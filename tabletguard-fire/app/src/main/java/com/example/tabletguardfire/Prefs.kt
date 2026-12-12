@@ -49,4 +49,29 @@ class Prefs(context: Context) {
     var zoomPercent: Int
         get() = sp.getInt("zoomPercent", 100)
         set(v) = sp.edit().putInt("zoomPercent", v).apply()
+
+    /** Night mode: camera off and the screen stays dark (touch still wakes it for a while). */
+    var nightEnabled: Boolean
+        get() = sp.getBoolean("nightEnabled", true)
+        set(v) = sp.edit().putBoolean("nightEnabled", v).apply()
+
+    /** Night starts at this local time, "HH:MM". */
+    var nightStart: String
+        get() = sp.getString("nightStart", "23:00")!!
+        set(v) = sp.edit().putString("nightStart", v).apply()
+
+    /** Night ends at this local time, "HH:MM". May be earlier than nightStart (crosses midnight). */
+    var nightEnd: String
+        get() = sp.getString("nightEnd", "06:00")!!
+        set(v) = sp.edit().putString("nightEnd", v).apply()
+
+    /** URL called (HTTP POST, JSON) with the tablet status every few minutes. Empty = off. */
+    var statusUrl: String
+        get() = sp.getString("statusUrl", "http://10.127.1.248/api/webhook/fire2_status")!!
+        set(v) = sp.edit().putString("statusUrl", v).apply()
+
+    /** Comma-separated HA entity ids; when one turns on, wake the screen and sound the alarm. */
+    var alertEntities: String
+        get() = sp.getString("alertEntities", "binary_sensor.basement_water_leak")!!
+        set(v) = sp.edit().putString("alertEntities", v).apply()
 }

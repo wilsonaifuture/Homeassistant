@@ -43,6 +43,13 @@ import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Calendar
+import java.util.Locale
+import kotlin.concurrent.thread
 
 /**
  * Kiosk screen: shows a web dashboard full-screen, keeps the battery between
@@ -124,6 +131,29 @@ class MainActivity : ComponentActivity() {
     private var timerActive = false
     private var batteryText = "Battery …"
     private var faceText = "Camera starting…"
+    // True while night mode is active (camera off). Updated once a second by idleCheck.
+    private var nightActive = false
+    // Which alert the alarm is showing now: an entity id, or null for the cooking timer.
+    private var alarmSource: String? = null
+    // Alert entities the user tapped "stop" on; they stay quiet until they go off again.
+    private val dismissedAlerts = HashSet<String>()
+
+    // Last values sent to the status webhook, to notice changes.
+    private var lastStatusAt = 0L
+    private var lastSentPct = -1
+    private var lastSentPlugError = false
+    private val versionName: String by lazy {
+        try { packageManager.getPackageInfo(packageName, 0).versionName ?: "" } catch (e: Exception) { "" }
+    }
+
+    /** Every 5 minutes: report the tablet status to Home Assistant. */
+    private val statusTick = object : Runnable {
+        override fun run() {
+            sendStatus()
+            handler.postDelayed(this, 5 * 60_000L)
+        }
+    }
+    private val statusSoon = Runnable { sendStatus() }
 
     private val cameraPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -153,14 +183,32 @@ class MainActivity : ComponentActivity() {
         status = findViewById(R.id.status)
         dim = findViewById(R.id.dim)
         cookingAlarm = CookingAlarm(this, web.parent as FrameLayout) {
-            // "Tap to stop": also turn the HA helper off so the dashboard knows.
-            if (webAlive) web.evaluateJavascript(STOP_ALARM_JS, null)
+            // "Tap to stop". For an alert: only silence it here and keep it quiet until the
+            // entity goes off and on again. For the cooking timer: also turn the HA helper off.
+            val src = alarmSource
+            alarmSource = null
+            if (src == null) {
+                if (webAlive) web.evaluateJavascript(STOP_ALARM_JS, null)
+            } else if (!src.startsWith("event.")) {
+                dismissedAlerts.add(src)
+            }
+        }
+        // Stopped by the 3-minute safety timeout: treat it like a tap on an alert.
+        cookingAlarm.onAutoStopped = {
+            val src = alarmSource
+            alarmSource = null
+            if (src != null && !src.startsWith("event.")) dismissedAlerts.add(src)
         }
         // The page tells us about the cooking timer through window.TabletGuard.
         web.addJavascriptInterface(object {
             @JavascriptInterface
             fun timerState(active: Boolean, alarm: Boolean) {
                 runOnUiThread { onTimerState(active, alarm) }
+            }
+
+            @JavascriptInterface
+            fun alertState(entityId: String, on: Boolean, name: String) {
+                runOnUiThread { onAlertState(entityId, on, name) }
             }
         }, "TabletGuard")
 
@@ -184,6 +232,7 @@ class MainActivity : ComponentActivity() {
             override fun onPageFinished(view: WebView, url: String?) {
                 if (prefs.fullScreen) view.evaluateJavascript(HIDE_HA_CHROME_JS, null)
                 applyZoom(view)
+                view.evaluateJavascript(alertIdsJs(), null)
                 view.evaluateJavascript(TIMER_JS, null)
                 if (!loadHadError && pageError) {
                     pageError = false
@@ -237,7 +286,13 @@ class MainActivity : ComponentActivity() {
         }
         handler.postDelayed(watchdog, 5 * 60_000L)
 
-        battery = BatteryController(this, prefs) { batteryText = it; updateStatus() }.also { it.start() }
+        battery = BatteryController(this, prefs) {
+            batteryText = it
+            updateStatus()
+            onBatteryChanged()
+        }.also { it.start() }
+        // First status report shortly after start, then every 5 minutes.
+        handler.postDelayed(statusTick, 10_000L)
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             startPresence()
@@ -249,24 +304,37 @@ class MainActivity : ComponentActivity() {
 
     private fun startPresence() {
         presence = PresenceDetector(this, onError = { faceText = it; updateStatus() }) { faces, looking ->
-            faceText = when {
-                looking > 0 -> "👀 $looking looking"
-                faces > 0 -> "Face seen, not looking"
-                else -> "Nobody"
+            // Camera results are ignored at night (a late frame can still arrive after pause()).
+            if (!nightActive) {
+                faceText = when {
+                    looking > 0 -> "👀 $looking looking"
+                    faces > 0 -> "Face seen, not looking"
+                    else -> "Nobody"
+                }
+                // Only someone LOOKING (face toward the screen, eyes open) wakes it or keeps it on.
+                // A face walking past is not enough, so it does not wake too often.
+                // Must be seen in 2 checks in a row: a single false hit (a poster, a photo,
+                // a TV) no longer keeps the screen on.
+                lookingStreak = if (looking > 0) lookingStreak + 1 else 0
+                if (lookingStreak >= 2) markPresent()
+                updateStatus()
             }
-            // Only someone LOOKING (face toward the screen, eyes open) wakes it or keeps it on.
-            // A face walking past is not enough, so it does not wake too often.
-            // Must be seen in 2 checks in a row: a single false hit (a poster, a photo,
-            // a TV) no longer keeps the screen on.
-            lookingStreak = if (looking > 0) lookingStreak + 1 else 0
-            if (lookingStreak >= 2) markPresent()
-            updateStatus()
-        }.also { it.start() }
+        }.also {
+            it.start()
+            if (nightActive) it.pause() // permission came late, but it is night already
+        }
     }
 
     /** Runs every second: go dark after idleSeconds with nobody looking. */
     private val idleCheck = object : Runnable {
         override fun run() {
+            // Night mode: switch the camera off and on only when the state changes.
+            val night = isNight()
+            if (night != nightActive) {
+                nightActive = night
+                lookingStreak = 0
+                if (night) presence?.pause() else presence?.resume()
+            }
             val idleMs = SystemClock.elapsedRealtime() - lastSeenAt
             if (!dimmed && !cookingAlarm.ringing && idleMs > prefs.idleSeconds * 1000L) goDark()
             updateStatus() // refresh the countdown every second
@@ -278,10 +346,111 @@ class MainActivity : ComponentActivity() {
     private fun onTimerState(active: Boolean, alarm: Boolean) {
         timerActive = active
         if (alarm) {
+            // An emergency alert that is ringing is more important: leave it alone.
+            if (cookingAlarm.ringing && alarmSource != null) return
             markPresent() // wake the screen
-            cookingAlarm.start()
+            alarmSource = null
+            cookingAlarm.start("⏰  Timer done\n\nTap to stop")
+        } else if (alarmSource == null) {
+            cookingAlarm.stop() // only the cooking alarm; an alert keeps ringing
+        }
+    }
+
+    /** An emergency alert from the page: wake the screen and ring, or stop when it clears. */
+    private fun onAlertState(entityId: String, on: Boolean, name: String) {
+        // Ignore entities that are no longer in the settings list.
+        if (entityId !in alertIds()) return
+        val oneShot = entityId.startsWith("event.")
+        if (on) {
+            if (!oneShot && entityId in dismissedAlerts) return
+            markPresent() // wake the screen, also at night
+            alarmSource = entityId
+            cookingAlarm.start("⚠️  ${name.ifBlank { entityId }} \n\nTap to stop")
         } else {
-            cookingAlarm.stop()
+            dismissedAlerts.remove(entityId)
+            if (alarmSource == entityId) {
+                alarmSource = null
+                cookingAlarm.stop()
+            }
+        }
+    }
+
+    /** The alert entity ids from the settings (comma separated, blanks removed). */
+    private fun alertIds(): List<String> =
+        prefs.alertEntities.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+
+    /** JavaScript that hands the alert entity list to the page. JSONArray escapes the text safely. */
+    private fun alertIdsJs(): String {
+        val arr = JSONArray()
+        alertIds().forEach { arr.put(it) }
+        return "window.__tgAlertIds = $arr;"
+    }
+
+    /** True inside the night window (local time), if night mode is on. Handles windows past midnight. */
+    private fun isNight(): Boolean {
+        if (!prefs.nightEnabled) return false
+        val start = parseHm(prefs.nightStart) ?: return false
+        val end = parseHm(prefs.nightEnd) ?: return false
+        if (start == end) return false
+        val c = Calendar.getInstance()
+        val now = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
+        return if (start < end) now in start until end else now >= start || now < end
+    }
+
+    /** The battery % or the plug error changed: report soon, but at most once per 30 seconds. */
+    private fun onBatteryChanged() {
+        val snap = battery?.snapshot() ?: return
+        if (snap.pct == lastSentPct && snap.plugError == lastSentPlugError) return
+        val wait = 30_000L - (SystemClock.elapsedRealtime() - lastStatusAt)
+        handler.removeCallbacks(statusSoon)
+        if (wait <= 0L) sendStatus() else handler.postDelayed(statusSoon, wait)
+    }
+
+    /** Posts the tablet status as JSON to the status webhook, on a background thread. */
+    private fun sendStatus() {
+        if (isFinishing || isDestroyed) return
+        val url = prefs.statusUrl.trim()
+        if (url.isEmpty()) return
+        val snap = battery?.snapshot() ?: return
+        handler.removeCallbacks(statusSoon)
+        lastStatusAt = SystemClock.elapsedRealtime()
+        lastSentPct = snap.pct
+        lastSentPlugError = snap.plugError
+        val body = try {
+            JSONObject()
+                .put("battery", snap.pct)
+                .put("charging", snap.plugged)
+                .put("temperature", String.format(Locale.US, "%.1f", snap.tempC).toDouble())
+                .put("plug_error", snap.plugError)
+                .put("night", isNight())
+                .put("screen_on", !dimmed)
+                .put("page_error", pageError)
+                .put("version", versionName)
+                .toString()
+        } catch (e: Exception) {
+            Log.w("MainActivity", "Status JSON failed: $e")
+            return
+        }
+        thread(name = "status-webhook") {
+            var conn: HttpURLConnection? = null
+            try {
+                val c = URL(url).openConnection() as HttpURLConnection
+                conn = c
+                c.requestMethod = "POST"
+                c.connectTimeout = 5000
+                c.readTimeout = 5000
+                c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json")
+                c.outputStream.use { it.write(body.toByteArray()) }
+                val code = c.responseCode
+                try {
+                    (if (code >= 400) c.errorStream else c.inputStream)?.use { it.readBytes() }
+                } catch (_: Exception) {}
+            } catch (e: Exception) {
+                Log.w("MainActivity", "Status webhook failed: $e")
+            } finally {
+                try { conn?.disconnect() } catch (_: Exception) {}
+            }
         }
     }
 
@@ -298,7 +467,8 @@ class MainActivity : ComponentActivity() {
         // Save battery: stop the dashboard drawing and running JavaScript while nobody
         // can see it. The HA page reconnects by itself when it resumes.
         // ...but not while the cooking timer runs: the page must stay awake to see it finish.
-        if (webAlive && !timerActive) { web.onPause(); web.pauseTimers() }
+        // Same when alert entities are set: the page must keep watching them (uses more battery).
+        if (webAlive && !timerActive && alertIds().isEmpty()) { web.onPause(); web.pauseTimers() }
     }
 
     private fun wakeUp() {
@@ -326,7 +496,8 @@ class MainActivity : ComponentActivity() {
         // Countdown to the screen going dark, e.g. "Nobody · dark in 25s".
         val leftSec = prefs.idleSeconds - ((SystemClock.elapsedRealtime() - lastSeenAt) / 1000L).toInt()
         val countdown = if (dimmed) "" else " · dark in ${leftSec.coerceAtLeast(0)}s"
-        status.text = "$batteryText\n$faceText$countdown$third"
+        val second = if (nightActive) "Night mode" else faceText
+        status.text = "$batteryText\n$second$countdown$third"
     }
 
     private fun hideSystemBars() {
@@ -368,6 +539,14 @@ class MainActivity : ComponentActivity() {
         val onUrl = field("http://10.127.1.248/api/webhook/fire2_charge_on", prefs.chargeOnUrl)
         val offUrl = field("http://10.127.1.248/api/webhook/fire2_charge_off", prefs.chargeOffUrl)
         val zoom = field("100", prefs.zoomPercent.toString(), true)
+        val statusUrlField = field("http://10.127.1.248/api/webhook/fire2_status", prefs.statusUrl)
+        val alerts = field("binary_sensor.basement_water_leak", prefs.alertEntities)
+        val nightOn = CheckBox(this).apply {
+            text = "Night mode: camera off, stays dark"
+            isChecked = prefs.nightEnabled
+        }
+        val nightStartField = field("23:00", prefs.nightStart)
+        val nightEndField = field("06:00", prefs.nightEnd)
         val fullScreen = CheckBox(this).apply {
             text = "Full screen (hide the HA sidebar and top bar)"
             isChecked = prefs.fullScreen
@@ -391,6 +570,11 @@ class MainActivity : ComponentActivity() {
             addView(label("Charger OFF if hotter than °C")); addView(temp)
             addView(label("Webhook to turn plug ON (empty = off)")); addView(onUrl)
             addView(label("Webhook to turn plug OFF (empty = off)")); addView(offUrl)
+            addView(label("Webhook for tablet status (empty = off)")); addView(statusUrlField)
+            addView(label("Wake + alarm when these turn on (comma separated)")); addView(alerts)
+            addView(nightOn)
+            addView(label("Night starts (HH:MM)")); addView(nightStartField)
+            addView(label("Night ends (HH:MM)")); addView(nightEndField)
         }
 
         AlertDialog.Builder(this)
@@ -409,6 +593,12 @@ class MainActivity : ComponentActivity() {
                 prefs.maxTempC = temp.text.toString().toIntOrNull()?.coerceIn(30, 60) ?: 42
                 prefs.chargeOnUrl = onUrl.text.toString().trim()
                 prefs.chargeOffUrl = offUrl.text.toString().trim()
+                prefs.statusUrl = statusUrlField.text.toString().trim()
+                prefs.alertEntities = alerts.text.toString().trim()
+                prefs.nightEnabled = nightOn.isChecked
+                // Only accept a valid HH:MM; otherwise keep the old time.
+                parseHm(nightStartField.text.toString())?.let { prefs.nightStart = formatHm(it) }
+                parseHm(nightEndField.text.toString())?.let { prefs.nightEnd = formatHm(it) }
                 if (prefs.fullScreen && !fullScreen.isChecked && webAlive) {
                     // Turning full screen off: bring HA's sidebar back (takes effect on the reload below).
                     web.evaluateJavascript(SHOW_HA_CHROME_JS, null)
@@ -462,6 +652,8 @@ class MainActivity : ComponentActivity() {
         handler.removeCallbacks(reloadIfError)
         handler.removeCallbacks(watchdog)
         handler.removeCallbacks(recreateLater)
+        handler.removeCallbacks(statusTick)
+        handler.removeCallbacks(statusSoon)
         try {
             networkCallback?.let { connectivity?.unregisterNetworkCallback(it) }
         } catch (_: Exception) {}
@@ -476,6 +668,19 @@ class MainActivity : ComponentActivity() {
     companion object {
         // Renderer crash times; lives in the companion so it survives recreate().
         private val crashTimes = ArrayList<Long>()
+
+        /** "H:MM" or "HH:MM" to minutes since midnight, or null if it is not a valid time. */
+        private fun parseHm(text: String): Int? {
+            val parts = text.trim().split(":")
+            if (parts.size != 2) return null
+            val h = parts[0].trim().toIntOrNull() ?: return null
+            val m = parts[1].trim().toIntOrNull() ?: return null
+            if (h !in 0..23 || m !in 0..59) return null
+            return h * 60 + m
+        }
+
+        private fun formatHm(minutes: Int): String =
+            String.format(Locale.US, "%02d:%02d", minutes / 60, minutes % 60)
 
         /**
          * Hides Home Assistant's sidebar and top bar (like the "kiosk mode" add-on, but
@@ -528,13 +733,16 @@ class MainActivity : ComponentActivity() {
         /**
          * Watches HA's cooking timer once a second and tells the app (window.TabletGuard)
          * when timer.cooking_timer starts/stops or input_boolean.kitchen_timer_alarm
-         * turns on/off. Reads the states HA already has in the page, so no token is needed.
+         * turns on/off. Also watches the alert entities listed in window.__tgAlertIds
+         * (set by the app before this runs) and reports each change with alertState().
+         * Reads the states HA already has in the page, so no token is needed.
          */
         private const val TIMER_JS = """
 (function () {
   if (window.__tgTimer) return;
   window.__tgTimer = true;
   var last = '';
+  var alertLast = {};
   setInterval(function () {
     try {
       var ha = document.querySelector('home-assistant');
@@ -546,6 +754,25 @@ class MainActivity : ComponentActivity() {
       var alarm = !!a && a.state === 'on';
       var key = active + '/' + alarm;
       if (key !== last) { last = key; window.TabletGuard.timerState(active, alarm); }
+      // Emergency alerts (water leak, doorbell). The app puts the entity ids in __tgAlertIds.
+      var ids = window.__tgAlertIds || [];
+      for (var i = 0; i < ids.length; i++) {
+        var id = ids[i];
+        var e = st[id];
+        if (!e) continue;
+        var name = (e.attributes && e.attributes.friendly_name) || id;
+        if (id.indexOf('event.') === 0) {
+          // An event entity's state is the time of its last event: a change is a one-shot "on".
+          if (!(id in alertLast)) { alertLast[id] = e.state; continue; }
+          if (e.state !== alertLast[id]) {
+            alertLast[id] = e.state;
+            window.TabletGuard.alertState(id, true, name);
+          }
+        } else {
+          var on = e.state === 'on';
+          if (alertLast[id] !== on) { alertLast[id] = on; window.TabletGuard.alertState(id, on, name); }
+        }
+      }
     } catch (e) {}
   }, 1000);
 })();
