@@ -7,7 +7,7 @@ class Prefs(context: Context) {
     private val sp = context.getSharedPreferences("tabletguard", Context.MODE_PRIVATE)
 
     var dashboardUrl: String
-        get() = sp.getString("dashboardUrl", "https://www.google.com")!!
+        get() = sp.getString("dashboardUrl", "http://10.127.1.248/")!!
         set(v) = sp.edit().putString("dashboardUrl", v).apply()
 
     /** Seconds with nobody looking before the screen goes dark. */
@@ -32,11 +32,11 @@ class Prefs(context: Context) {
 
     /** URL called (HTTP POST) to switch the smart plug ON. Empty = disabled. */
     var chargeOnUrl: String
-        get() = sp.getString("chargeOnUrl", "")!!
+        get() = sp.getString("chargeOnUrl", "http://10.127.1.248/api/webhook/samsung_charge_on")!!
         set(v) = sp.edit().putString("chargeOnUrl", v).apply()
 
     /** URL called (HTTP POST) to switch the smart plug OFF. Empty = disabled. */
     var chargeOffUrl: String
-        get() = sp.getString("chargeOffUrl", "")!!
+        get() = sp.getString("chargeOffUrl", "http://10.127.1.248/api/webhook/samsung_charge_off")!!
         set(v) = sp.edit().putString("chargeOffUrl", v).apply()
 }

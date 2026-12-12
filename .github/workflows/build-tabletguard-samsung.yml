@@ -1,0 +1,42 @@
+name: Build TabletGuard Samsung APK
+on:
+  push:
+    paths: ['tabletguard-samsung/**', '.github/workflows/build-tabletguard-samsung.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: tabletguard-samsung-release
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - working-directory: tabletguard-samsung
+        env:
+          KS_B64: ${{ secrets.TABLETGUARD_KEYSTORE_B64 }}
+          TG_KEYSTORE_PASSWORD: ${{ secrets.TABLETGUARD_KEYSTORE_PASSWORD }}
+        # GitHub expressions cannot add numbers, so the shell does run_number + 100.
+        run: |
+          export VERSION_CODE=$((GITHUB_RUN_NUMBER + 100))
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/tabletguard.jks"
+            export TG_KEYSTORE_PATH="$RUNNER_TEMP/tabletguard.jks"
+          else
+            echo "::warning::No TABLETGUARD_KEYSTORE_B64 secret: APK signed with a random debug key (updates need uninstall)"
+          fi
+          chmod +x gradlew && ./gradlew --no-daemon assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TabletGuardSamsung-apk
+          path: tabletguard-samsung/app/build/outputs/apk/debug/app-debug.apk
+      - name: Publish APK as the latest release
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/tabletguard-samsung'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cp tabletguard-samsung/app/build/outputs/apk/debug/app-debug.apk TabletGuardSamsung.apk
+          gh release delete tabletguard-samsung --yes --cleanup-tag || true
+          gh release create tabletguard-samsung TabletGuardSamsung.apk --target ${{ github.sha }} --title "TabletGuard Samsung" --notes "Kiosk app for the Galaxy Tab A8. Built from ${{ github.sha }}." --latest=false

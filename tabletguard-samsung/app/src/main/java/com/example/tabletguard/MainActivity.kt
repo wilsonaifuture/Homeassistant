@@ -3,17 +3,36 @@ package com.example.tabletguard
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import android.app.KeyguardManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.wifi.WifiManager
 import android.content.pm.PackageManager
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
+import android.widget.Toast
 import android.text.InputType
+import android.util.Log
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -22,6 +41,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -30,7 +50,7 @@ import androidx.core.view.WindowInsetsControllerCompat
  * Kiosk screen: shows a web dashboard full-screen, keeps the battery between
  * 20-80 % via a smart plug, and blacks out the screen when nobody is looking.
  *
- * LONG-PRESS the status chip (top-right) to open settings.
+ * LONG-PRESS the status chip (bottom-right) to open settings.
  */
 class MainActivity : ComponentActivity() {
 
@@ -42,11 +62,67 @@ class MainActivity : ComponentActivity() {
     private var battery: BatteryController? = null
     private var presence: PresenceDetector? = null
     private val handler = Handler(Looper.getMainLooper())
+    private var wifiLock: WifiManager.WifiLock? = null
 
-    private var lastSeenAt = SystemClock.elapsedRealtime()
-    private var dimmed = false
-    private var batteryText = "Battery …"
-    private var faceText = "Camera starting…"
+    // False once the WebView is destroyed (renderer crash or onDestroy): it must not be touched after that.
+    @Volatile private var webAlive = true
+
+    @Suppress("DEPRECATION")
+    private fun wifiLockMode(): Int =
+        if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+        else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+
+    private fun loadDashboard() {
+        if (webAlive && !isDestroyed) web.loadUrl(prefs.dashboardUrl)
+    }
+
+    /** Stops all pending reloads, then removes and frees the WebView. Safe to call twice. */
+    private fun destroyWeb() {
+        if (!webAlive) return
+        webAlive = false
+        handler.removeCallbacks(reloadPage)
+        handler.removeCallbacks(reloadIfError)
+        (web.parent as? ViewGroup)?.removeView(web)
+        web.destroy()
+    }
+
+    private val reloadPage = Runnable { loadDashboard() }
+
+    // True while the dashboard page failed to load (HA down, Wi-Fi gone, HTTP 5xx).
+    @Volatile private var pageError = false
+    // True if the load that is running right now has already hit an error.
+    private var loadHadError = false
+
+    private var connectivity: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    // Network came back: reload, but only if the page was in error.
+    private val reloadIfError = Runnable { if (pageError) loadDashboard() }
+
+    /** Every 5 minutes: if the page is still in error, try again (cheap safety net). */
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (pageError) loadDashboard()
+            handler.postDelayed(this, 5 * 60_000L)
+        }
+    }
+
+    private val recreateLater = Runnable { if (!isFinishing && !isDestroyed) recreate() }
+
+    /** Marks the main page as failed, shows it on the chip and retries in 15 s. */
+    private fun markPageError() {
+        if (!webAlive) return
+        loadHadError = true
+        pageError = true
+        updateStatus()
+        handler.removeCallbacks(reloadPage)
+        handler.postDelayed(reloadPage, 15_000)
+    }
+
+    @Volatile private var lastSeenAt = SystemClock.elapsedRealtime()
+    @Volatile private var dimmed = false
+    @Volatile private var batteryText = "Battery …"
+    @Volatile private var faceText = "Camera starting…"
 
     private val cameraPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -58,6 +134,21 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Screen never sleeps on its own; we decide when to go dark.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Show over the lock screen and dismiss it if there is no PIN
+        // (so the kiosk comes straight back after a reboot).
+        setShowWhenLocked(true)
+        setTurnScreenOn(true)
+        (getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).requestDismissKeyguard(this, null)
+        // Keep Wi-Fi up (and low-latency) so the dashboard and the smart-plug webhook
+        // still work while the screen is dark. Released in onDestroy.
+        try {
+            val mode = wifiLockMode()
+            wifiLock = (applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager)
+                .createWifiLock(mode, "TabletGuard:wifi")
+                .apply { setReferenceCounted(false); acquire() }
+        } catch (e: Exception) {
+            Log.w("MainActivity", "Wi-Fi lock failed: $e")
+        }
         setContentView(R.layout.activity_main)
 
         prefs = Prefs(this)
@@ -67,15 +158,76 @@ class MainActivity : ComponentActivity() {
 
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
-        web.webViewClient = WebViewClient()
+        // Let the doorbell live view (video) start without a tap.
+        web.settings.mediaPlaybackRequiresUserGesture = false
+        // Needed for video (doorbell live view) and page pop-ups.
+        web.webChromeClient = WebChromeClient()
+        web.webViewClient = object : WebViewClient() {
+            // HA restarting or Wi-Fi dropping shows an error page; try again every 15 s
+            // instead of staying stuck on it.
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (request.isForMainFrame) markPageError()
+            }
+            // The server answered but with a server error (for example 502 while HA restarts).
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
+                if (request.isForMainFrame && errorResponse.statusCode >= 500) markPageError()
+            }
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                loadHadError = false
+            }
+            // A load that finished without any error means the dashboard is back.
+            override fun onPageFinished(view: WebView, url: String?) {
+                if (!loadHadError && pageError) {
+                    pageError = false
+                    updateStatus()
+                }
+            }
+            // If the page's renderer crashes (low memory), restart the app screen
+            // instead of letting the whole app close. If it keeps crashing
+            // (more than 3 times in 10 minutes) wait a minute first so we do not spin.
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                val now = SystemClock.elapsedRealtime()
+                synchronized(crashTimes) {
+                    crashTimes.add(now)
+                    crashTimes.removeAll { now - it > 10 * 60_000L }
+                }
+                val tooMany = synchronized(crashTimes) { crashTimes.size > 3 }
+                // The dead WebView must not be used or drawn again: free it now.
+                destroyWeb()
+                pageError = true
+                updateStatus()
+                if (tooMany) handler.postDelayed(recreateLater, 60_000) else recreate()
+                return true
+            }
+        }
         web.loadUrl(prefs.dashboardUrl)
 
         status.setOnLongClickListener { showSettings(); true }
         // Back never leaves the kiosk: it only goes back inside the web page.
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() { if (web.canGoBack()) web.goBack() }
+            override fun handleOnBackPressed() { if (webAlive && web.canGoBack()) web.goBack() }
         })
         hideSystemBars()
+
+        // When Wi-Fi / network returns, reload the dashboard if it was showing an error.
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                // Called on a background thread: hop to the main thread, wait 3 s for the link to settle.
+                handler.post {
+                    handler.removeCallbacks(reloadIfError)
+                    handler.postDelayed(reloadIfError, 3_000)
+                }
+            }
+        }
+        try {
+            cm.registerDefaultNetworkCallback(cb)
+            connectivity = cm
+            networkCallback = cb
+        } catch (e: Exception) {
+            Log.w("MainActivity", "Network callback failed: $e")
+        }
+        handler.postDelayed(watchdog, 5 * 60_000L)
 
         battery = BatteryController(this, prefs) { batteryText = it; updateStatus() }.also { it.start() }
 
@@ -84,11 +236,10 @@ class MainActivity : ComponentActivity() {
         } else {
             cameraPermission.launch(Manifest.permission.CAMERA)
         }
-        handler.post(idleCheck)
     }
 
     private fun startPresence() {
-        presence = PresenceDetector(this) { faces, looking ->
+        presence = PresenceDetector(this, onError = { faceText = it; updateStatus() }) { faces, looking ->
             faceText = when {
                 looking > 0 -> "👀 $looking looking"
                 faces > 0 -> "Face seen, not looking"
@@ -96,7 +247,10 @@ class MainActivity : ComponentActivity() {
             }
             if (looking > 0) markPresent()
             updateStatus()
-        }.also { it.start() }
+        }.also {
+            it.minIntervalMs = if (dimmed) 2000L else 500L
+            it.start()
+        }
     }
 
     /** Runs every second: go dark after idleSeconds with nobody looking. */
@@ -108,6 +262,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // Pause the 1 s idle loop while the app is in the background; start counting afresh on return.
+    override fun onStart() {
+        super.onStart()
+        lastSeenAt = SystemClock.elapsedRealtime()
+        handler.removeCallbacks(idleCheck)
+        handler.post(idleCheck)
+    }
+
+    override fun onStop() {
+        handler.removeCallbacks(idleCheck)
+        super.onStop()
+    }
+
     private fun markPresent() {
         lastSeenAt = SystemClock.elapsedRealtime()
         if (dimmed) wakeUp()
@@ -117,12 +284,14 @@ class MainActivity : ComponentActivity() {
         dimmed = true
         dim.visibility = View.VISIBLE
         setBrightness(0.01f) // lowest backlight; camera keeps watching
+        presence?.minIntervalMs = 2000L // dark: about 1 frame per 2 s is enough
     }
 
     private fun wakeUp() {
         dimmed = false
         dim.visibility = View.GONE
         setBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) // back to system brightness
+        presence?.minIntervalMs = 500L // awake: about 2 frames per second
     }
 
     private fun setBrightness(value: Float) {
@@ -138,7 +307,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateStatus() {
-        status.text = "$batteryText\n$faceText"
+        val third = if (pageError) "\nHA unreachable – retrying" else ""
+        status.text = "$batteryText\n$faceText$third"
     }
 
     private fun hideSystemBars() {
@@ -160,17 +330,26 @@ class MainActivity : ComponentActivity() {
         }
         fun label(text: String) = TextView(this).apply { this.text = text; setPadding(0, 24, 0, 0) }
 
+        // Read-only info line: which build is installed.
+        val versionLine = try {
+            val info = packageManager.getPackageInfo(packageName, 0)
+            "Version ${info.versionName} (${PackageInfoCompat.getLongVersionCode(info)})"
+        } catch (e: Exception) {
+            "Version unknown"
+        }
+
         val url = field("https://…", prefs.dashboardUrl)
         val idle = field("60", prefs.idleSeconds.toString(), true)
         val low = field("20", prefs.lowPercent.toString(), true)
         val high = field("80", prefs.highPercent.toString(), true)
         val temp = field("42", prefs.maxTempC.toString(), true)
-        val onUrl = field("http://homeassistant.local:8123/api/webhook/tablet_charge_on", prefs.chargeOnUrl)
-        val offUrl = field("http://homeassistant.local:8123/api/webhook/tablet_charge_off", prefs.chargeOffUrl)
+        val onUrl = field("http://10.127.1.248/api/webhook/samsung_charge_on", prefs.chargeOnUrl)
+        val offUrl = field("http://10.127.1.248/api/webhook/samsung_charge_off", prefs.chargeOffUrl)
 
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 16, 48, 16)
+            addView(TextView(this@MainActivity).apply { text = versionLine })
             addView(label("Dashboard URL")); addView(url)
             addView(label("Go dark after N seconds with nobody looking")); addView(idle)
             addView(label("Charger ON at or below %")); addView(low)
@@ -178,29 +357,103 @@ class MainActivity : ComponentActivity() {
             addView(label("Charger OFF if hotter than °C")); addView(temp)
             addView(label("Webhook to turn plug ON (empty = off)")); addView(onUrl)
             addView(label("Webhook to turn plug OFF (empty = off)")); addView(offUrl)
+            addView(Button(this@MainActivity).apply {
+                text = "Battery settings"
+                setOnClickListener { openBatterySettings() }
+            })
+            addView(Button(this@MainActivity).apply {
+                text = "Exit kiosk (open Home settings)"
+                setOnClickListener { openHomeSettings() }
+            })
         }
 
         AlertDialog.Builder(this)
-            .setTitle("TabletGuard settings")
+            .setTitle("TabletGuard Samsung settings")
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Save") { _, _ ->
-                prefs.dashboardUrl = url.text.toString().trim()
-                prefs.idleSeconds = idle.text.toString().toIntOrNull()?.coerceAtLeast(5) ?: 60
-                prefs.lowPercent = low.text.toString().toIntOrNull()?.coerceIn(5, 95) ?: 20
-                prefs.highPercent = high.text.toString().toIntOrNull()?.coerceIn(prefs.lowPercent + 5, 100) ?: 80
-                prefs.maxTempC = temp.text.toString().toIntOrNull()?.coerceIn(30, 60) ?: 42
+                // Validate everything first; if anything is wrong, show why and save nothing.
+                val newUrl = url.text.toString().trim()
+                if (!newUrl.startsWith("http://", ignoreCase = true) &&
+                    !newUrl.startsWith("https://", ignoreCase = true)) {
+                    Toast.makeText(this, "Dashboard URL must start with http:// or https://", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                // Empty or invalid numbers fall back to the CURRENT values, not to fixed defaults.
+                val newIdle = (idle.text.toString().toIntOrNull() ?: prefs.idleSeconds).coerceAtLeast(5)
+                val newLow = (low.text.toString().toIntOrNull() ?: prefs.lowPercent).coerceIn(5, 95)
+                val newHigh = (high.text.toString().toIntOrNull() ?: prefs.highPercent).coerceIn(10, 100)
+                val newTemp = (temp.text.toString().toIntOrNull() ?: prefs.maxTempC).coerceIn(30, 60)
+                if (newHigh < newLow + 5) {
+                    Toast.makeText(this, "OFF % must be at least 5 above ON %. Nothing saved.", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                prefs.dashboardUrl = newUrl
+                prefs.idleSeconds = newIdle
+                prefs.lowPercent = newLow
+                prefs.highPercent = newHigh
+                prefs.maxTempC = newTemp
                 prefs.chargeOnUrl = onUrl.text.toString().trim()
                 prefs.chargeOffUrl = offUrl.text.toString().trim()
-                web.loadUrl(prefs.dashboardUrl)
+                loadDashboard()
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
+    /** Opens this app's info page, where Battery -> "Unrestricted" can be chosen. */
+    private fun openBatterySettings() {
+        try {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+            )
+        } catch (e: Exception) {
+            Log.w("MainActivity", "Battery settings failed: $e")
+        }
+    }
+
+    /** Lets the user pick another Home app (One UI Home) to leave the kiosk. */
+    private fun openHomeSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_HOME_SETTINGS))
+        } catch (e: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_SETTINGS))
+            } catch (e2: Exception) {
+                Log.w("MainActivity", "Home settings failed: $e2")
+            }
+        }
+    }
+
+    override fun onPause() {
+        if (webAlive) web.onPause()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (webAlive) web.onResume()
+        hideSystemBars()
+    }
+
     override fun onDestroy() {
         handler.removeCallbacks(idleCheck)
-        battery?.stop()
+        handler.removeCallbacks(reloadPage)
+        handler.removeCallbacks(reloadIfError)
+        handler.removeCallbacks(watchdog)
+        handler.removeCallbacks(recreateLater)
+        try {
+            networkCallback?.let { connectivity?.unregisterNetworkCallback(it) }
+        } catch (ignored: Exception) {}
         presence?.stop()
+        battery?.stop()
+        wifiLock?.release()
+        // Free the WebView (it holds a lot of memory on this tablet).
+        destroyWeb()
         super.onDestroy()
+    }
+
+    companion object {
+        // Renderer crash times; lives in the companion so it survives recreate().
+        private val crashTimes = ArrayList<Long>()
     }
 }
