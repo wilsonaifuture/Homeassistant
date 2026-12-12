@@ -166,6 +166,7 @@ class MainActivity : ComponentActivity() {
             // A load that finished without any error means the dashboard is back.
             override fun onPageFinished(view: WebView, url: String?) {
                 if (prefs.fullScreen) view.evaluateJavascript(HIDE_HA_CHROME_JS, null)
+                applyZoom(view)
                 if (!loadHadError && pageError) {
                     pageError = false
                     updateStatus()
@@ -329,6 +330,7 @@ class MainActivity : ComponentActivity() {
         val temp = field("42", prefs.maxTempC.toString(), true)
         val onUrl = field("http://10.127.1.248/api/webhook/fire2_charge_on", prefs.chargeOnUrl)
         val offUrl = field("http://10.127.1.248/api/webhook/fire2_charge_off", prefs.chargeOffUrl)
+        val zoom = field("100", prefs.zoomPercent.toString(), true)
         val fullScreen = CheckBox(this).apply {
             text = "Full screen (hide the HA sidebar and top bar)"
             isChecked = prefs.fullScreen
@@ -339,6 +341,7 @@ class MainActivity : ComponentActivity() {
             setPadding(48, 16, 48, 16)
             addView(TextView(this@MainActivity).apply { text = versionLine })
             addView(fullScreen)
+            addView(label("Page zoom % (100 = normal, 125 = bigger)")); addView(zoom)
             addView(label("Dashboard URL")); addView(url)
             // No typing needed: open the wanted dashboard in HA first, then press this.
             addView(Button(this@MainActivity).apply {
@@ -374,6 +377,7 @@ class MainActivity : ComponentActivity() {
                     web.evaluateJavascript(SHOW_HA_CHROME_JS, null)
                 }
                 prefs.fullScreen = fullScreen.isChecked
+                prefs.zoomPercent = zoom.text.toString().toIntOrNull()?.coerceIn(50, 200) ?: 100
                 loadDashboard()
             }
             .setNegativeButton("Cancel", null)
@@ -386,6 +390,12 @@ class MainActivity : ComponentActivity() {
                 )
                 dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             }
+    }
+
+    /** Makes the whole page bigger or smaller (Settings > Page zoom %). */
+    private fun applyZoom(view: WebView) {
+        val z = prefs.zoomPercent / 100.0
+        view.evaluateJavascript("document.documentElement.style.zoom = '$z';", null)
     }
 
     private fun showKeyboard(v: View) {
@@ -475,6 +485,7 @@ class MainActivity : ComponentActivity() {
 
         /** Undo for HIDE_HA_CHROME_JS: let HA show its sidebar again after the reload. */
         private const val SHOW_HA_CHROME_JS =
-            "try { localStorage.setItem('dockedSidebar', '\"docked\"'); } catch (e) {}"
+            "try { localStorage.setItem('dockedSidebar', '\"docked\"'); } catch (e) {}" +
+                "window.dispatchEvent(new CustomEvent('hass-kiosk-mode', { detail: { enable: false } }));"
     }
 }

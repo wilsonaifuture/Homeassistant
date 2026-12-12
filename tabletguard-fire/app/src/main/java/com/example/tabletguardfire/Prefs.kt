@@ -44,4 +44,9 @@ class Prefs(context: Context) {
     var fullScreen: Boolean
         get() = sp.getBoolean("fullScreen", true)
         set(v) = sp.edit().putBoolean("fullScreen", v).apply()
+
+    /** Page zoom in %, 100 = normal. Bigger numbers make the whole dashboard bigger. */
+    var zoomPercent: Int
+        get() = sp.getInt("zoomPercent", 100)
+        set(v) = sp.edit().putInt("zoomPercent", v).apply()
 }
