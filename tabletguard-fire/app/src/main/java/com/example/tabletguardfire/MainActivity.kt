@@ -129,6 +129,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var cookingAlarm: CookingAlarm
     // True while HA's timer.cooking_timer is running (reported by TIMER_JS).
     private var timerActive = false
+    // True while HA's input_boolean.kitchen_timer_alarm is on (reported by TIMER_JS).
+    private var timerAlarm = false
     private var batteryText = "Battery …"
     private var faceText = "Camera starting…"
     // True while night mode is active (camera off). Updated once a second by idleCheck.
@@ -189,8 +191,9 @@ class MainActivity : ComponentActivity() {
             alarmSource = null
             if (src == null) {
                 if (webAlive) web.evaluateJavascript(STOP_ALARM_JS, null)
-            } else if (!src.startsWith("event.")) {
-                dismissedAlerts.add(src)
+            } else {
+                if (!src.startsWith("event.")) dismissedAlerts.add(src)
+                ringTimerIfPending() // a cooking alarm that came in during the alert
             }
         }
         // Stopped by the 3-minute safety timeout: treat it like a tap on an alert.
@@ -203,12 +206,15 @@ class MainActivity : ComponentActivity() {
         web.addJavascriptInterface(object {
             @JavascriptInterface
             fun timerState(active: Boolean, alarm: Boolean) {
-                runOnUiThread { onTimerState(active, alarm) }
+                // Runs on a WebView background thread; a late call after onDestroy is dropped.
+                runOnUiThread { if (!isDestroyed) onTimerState(active, alarm) }
             }
 
+            // Nullable: JS may pass null/undefined, which must not throw on the bridge thread.
             @JavascriptInterface
-            fun alertState(entityId: String, on: Boolean, name: String) {
-                runOnUiThread { onAlertState(entityId, on, name) }
+            fun alertState(entityId: String?, on: Boolean, name: String?) {
+                if (entityId.isNullOrEmpty()) return
+                runOnUiThread { if (!isDestroyed) onAlertState(entityId, on, name ?: "") }
             }
         }, "TabletGuard")
 
@@ -345,6 +351,7 @@ class MainActivity : ComponentActivity() {
     /** Cooking timer news from the page: ring when HA's alarm helper turns on. */
     private fun onTimerState(active: Boolean, alarm: Boolean) {
         timerActive = active
+        timerAlarm = alarm
         if (alarm) {
             // An emergency alert that is ringing is more important: leave it alone.
             if (cookingAlarm.ringing && alarmSource != null) return
@@ -371,8 +378,17 @@ class MainActivity : ComponentActivity() {
             if (alarmSource == entityId) {
                 alarmSource = null
                 cookingAlarm.stop()
+                ringTimerIfPending()
             }
         }
+    }
+
+    /** The cooking alarm was held back by an alert: ring it now if HA's helper is still on. */
+    private fun ringTimerIfPending() {
+        if (!timerAlarm || cookingAlarm.ringing) return
+        markPresent()
+        alarmSource = null
+        cookingAlarm.start("⏰  Timer done\n\nTap to stop")
     }
 
     /** The alert entity ids from the settings (comma separated, blanks removed). */
@@ -763,14 +779,18 @@ class MainActivity : ComponentActivity() {
         var name = (e.attributes && e.attributes.friendly_name) || id;
         if (id.indexOf('event.') === 0) {
           // An event entity's state is the time of its last event: a change is a one-shot "on".
+          // Not when it only comes back from 'unavailable' (HA restart restores the old time).
           if (!(id in alertLast)) { alertLast[id] = e.state; continue; }
           if (e.state !== alertLast[id]) {
+            var prev = alertLast[id];
             alertLast[id] = e.state;
-            window.TabletGuard.alertState(id, true, name);
+            if (e.state !== 'unavailable' && e.state !== 'unknown' && prev !== 'unavailable') {
+              window.TabletGuard.alertState(id, true, String(name));
+            }
           }
         } else {
           var on = e.state === 'on';
-          if (alertLast[id] !== on) { alertLast[id] = on; window.TabletGuard.alertState(id, on, name); }
+          if (alertLast[id] !== on) { alertLast[id] = on; window.TabletGuard.alertState(id, on, String(name)); }
         }
       }
     } catch (e) {}
