@@ -5,7 +5,6 @@ import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.content.Context
-import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.wifi.WifiManager
@@ -62,7 +61,11 @@ class MainActivity : ComponentActivity() {
     private var webAlive = true
 
     private fun loadDashboard() {
-        if (webAlive && !isDestroyed) web.loadUrl(prefs.dashboardUrl)
+        if (!webAlive || isDestroyed) return
+        // Reset here, not in onPageStarted: Chromium can call onPageStarted AFTER an
+        // error callback, which would wipe the error and hide "HA unreachable".
+        loadHadError = false
+        web.loadUrl(prefs.dashboardUrl)
     }
 
     /** Stops all pending reloads, then removes and frees the WebView. Safe to call twice. */
@@ -157,9 +160,6 @@ class MainActivity : ComponentActivity() {
             override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
                 if (request.isForMainFrame && errorResponse.statusCode >= 500) markPageError()
             }
-            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-                loadHadError = false
-            }
             // A load that finished without any error means the dashboard is back.
             override fun onPageFinished(view: WebView, url: String?) {
                 if (!loadHadError && pageError) {
@@ -185,7 +185,7 @@ class MainActivity : ComponentActivity() {
                 return true
             }
         }
-        web.loadUrl(prefs.dashboardUrl)
+        loadDashboard()
 
         status.setOnLongClickListener { showSettings(); true }
         // Back never leaves the kiosk: it only goes back inside the web page.
@@ -294,7 +294,7 @@ class MainActivity : ComponentActivity() {
         fun field(hint: String, value: String, number: Boolean = false) = EditText(this).apply {
             this.hint = hint
             setText(value)
-            inputType = if (number) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_TEXT_VARIATION_URI
+            inputType = if (number) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         }
         fun label(text: String) = TextView(this).apply { this.text = text; setPadding(0, 24, 0, 0) }
 
