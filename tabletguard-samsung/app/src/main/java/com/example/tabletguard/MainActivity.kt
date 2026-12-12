@@ -124,6 +124,7 @@ class MainActivity : ComponentActivity() {
 
     @Volatile private var lastSeenAt = SystemClock.elapsedRealtime()
     @Volatile private var dimmed = false
+    private var lookingStreak = 0
     @Volatile private var batteryText = "Battery …"
     @Volatile private var faceText = "Camera starting…"
 
@@ -250,7 +251,10 @@ class MainActivity : ComponentActivity() {
                 else -> "Nobody"
             }
             // Only someone looking at the screen (face toward it, eyes open) wakes it or keeps it on.
-            if (looking > 0) markPresent()
+            // Must be seen in 2 checks in a row: a single false hit (a poster, a photo,
+            // a TV) no longer keeps the screen on.
+            lookingStreak = if (looking > 0) lookingStreak + 1 else 0
+            if (lookingStreak >= 2) markPresent()
             updateStatus()
         }.also {
             it.minIntervalMs = if (dimmed) 300L else 500L

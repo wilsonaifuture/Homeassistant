@@ -37,7 +37,7 @@ class PresenceDetector(
         FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
             .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL) // eye-open probability
-            .setMinFaceSize(0.10f)
+            .setMinFaceSize(0.15f) // ignore small faces far away (posters, photos)
             .build()
     )
     private var lastAnalyzed = 0L
