@@ -252,6 +252,7 @@ class MainActivity : ComponentActivity() {
         override fun run() {
             val idleMs = SystemClock.elapsedRealtime() - lastSeenAt
             if (!dimmed && idleMs > prefs.idleSeconds * 1000L) goDark()
+            updateStatus() // refresh the countdown every second
             handler.postDelayed(this, 1000)
         }
     }
@@ -293,7 +294,10 @@ class MainActivity : ComponentActivity() {
 
     private fun updateStatus() {
         val third = if (pageError) "\nHA unreachable – retrying" else ""
-        status.text = "$batteryText\n$faceText$third"
+        // Countdown to the screen going dark, e.g. "Nobody · dark in 25s".
+        val leftSec = prefs.idleSeconds - ((SystemClock.elapsedRealtime() - lastSeenAt) / 1000L).toInt()
+        val countdown = if (dimmed) "" else " · dark in ${leftSec.coerceAtLeast(0)}s"
+        status.text = "$batteryText\n$faceText$countdown$third"
     }
 
     private fun hideSystemBars() {
