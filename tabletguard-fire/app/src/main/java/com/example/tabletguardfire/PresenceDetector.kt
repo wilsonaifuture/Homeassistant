@@ -37,9 +37,11 @@ class PresenceDetector(
         FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
             .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL) // eye-open probability
-            .setMinFaceSize(0.12f)
+            .setMinFaceSize(0.10f)
             .build()
     )
+    /** Set true while the screen is dark: check faces ~3x a second so it wakes quickly. */
+    @Volatile var fastMode = false
     private var lastAnalyzed = 0L
 
     // Set once stop() is called, so late camera frames are simply dropped.
@@ -58,7 +60,7 @@ class PresenceDetector(
                     val selector = ResolutionSelector.Builder()
                         .setResolutionStrategy(
                             ResolutionStrategy(
-                                Size(320, 240),
+                                Size(640, 480), // 320x240 was too small to find a face across the kitchen
                                 ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
                             )
                         )
@@ -89,7 +91,7 @@ class PresenceDetector(
         if (stopped) { proxy.close(); return }
         val now = SystemClock.elapsedRealtime()
         val media = proxy.image
-        if (media == null || now - lastAnalyzed < 800) { proxy.close(); return }
+        if (media == null || now - lastAnalyzed < (if (fastMode) 300L else 1000L)) { proxy.close(); return }
         lastAnalyzed = now
 
         try {

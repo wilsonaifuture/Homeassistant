@@ -231,7 +231,8 @@ class MainActivity : ComponentActivity() {
                 faces > 0 -> "Face seen, not looking"
                 else -> "Nobody"
             }
-            if (looking > 0) markPresent()
+            // While dark, any face wakes the screen (fast); while awake, someone must be looking to keep it on.
+            if (looking > 0 || (dimmed && faces > 0)) markPresent()
             updateStatus()
         }.also { it.start() }
     }
@@ -252,6 +253,7 @@ class MainActivity : ComponentActivity() {
 
     private fun goDark() {
         dimmed = true
+        presence?.fastMode = true
         dim.visibility = View.VISIBLE
         setBrightness(0f) // backlight as low as it goes; camera keeps watching
         // Save battery: stop the dashboard drawing and running JavaScript while nobody
@@ -261,6 +263,7 @@ class MainActivity : ComponentActivity() {
 
     private fun wakeUp() {
         dimmed = false
+        presence?.fastMode = false
         dim.visibility = View.GONE
         setBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) // back to system brightness
         if (webAlive) { web.resumeTimers(); web.onResume() }
