@@ -37,7 +37,7 @@ class PresenceDetector(
         FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
             .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL) // eye-open probability
-            .setMinFaceSize(0.10f)
+            .setMinFaceSize(0.15f) // ignore small faces far away (posters, photos)
             .build()
     )
     /** Set true while the screen is dark: check faces ~3x a second so it wakes quickly. */

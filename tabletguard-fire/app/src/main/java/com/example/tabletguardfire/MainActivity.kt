@@ -116,6 +116,7 @@ class MainActivity : ComponentActivity() {
 
     private var lastSeenAt = SystemClock.elapsedRealtime()
     private var dimmed = false
+    private var lookingStreak = 0
     private var batteryText = "Battery …"
     private var faceText = "Camera starting…"
 
@@ -238,7 +239,10 @@ class MainActivity : ComponentActivity() {
             }
             // Only someone LOOKING (face toward the screen, eyes open) wakes it or keeps it on.
             // A face walking past is not enough, so it does not wake too often.
-            if (looking > 0) markPresent()
+            // Must be seen in 2 checks in a row: a single false hit (a poster, a photo,
+            // a TV) no longer keeps the screen on.
+            lookingStreak = if (looking > 0) lookingStreak + 1 else 0
+            if (lookingStreak >= 2) markPresent()
             updateStatus()
         }.also { it.start() }
     }
