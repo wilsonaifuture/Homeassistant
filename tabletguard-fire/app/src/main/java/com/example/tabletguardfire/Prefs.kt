@@ -39,4 +39,9 @@ class Prefs(context: Context) {
     var chargeOffUrl: String
         get() = sp.getString("chargeOffUrl", "http://10.127.1.248/api/webhook/fire2_charge_off")!!
         set(v) = sp.edit().putString("chargeOffUrl", v).apply()
+
+    /** Hide Home Assistant's own sidebar and top bar so the dashboard fills the screen. */
+    var fullScreen: Boolean
+        get() = sp.getBoolean("fullScreen", true)
+        set(v) = sp.edit().putBoolean("fullScreen", v).apply()
 }
