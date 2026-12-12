@@ -253,13 +253,17 @@ class MainActivity : ComponentActivity() {
     private fun goDark() {
         dimmed = true
         dim.visibility = View.VISIBLE
-        setBrightness(0.01f) // lowest backlight; camera keeps watching
+        setBrightness(0f) // backlight as low as it goes; camera keeps watching
+        // Save battery: stop the dashboard drawing and running JavaScript while nobody
+        // can see it. The HA page reconnects by itself when it resumes.
+        if (webAlive) { web.onPause(); web.pauseTimers() }
     }
 
     private fun wakeUp() {
         dimmed = false
         dim.visibility = View.GONE
         setBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) // back to system brightness
+        if (webAlive) { web.resumeTimers(); web.onResume() }
     }
 
     private fun setBrightness(value: Float) {
@@ -356,7 +360,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (webAlive) web.onResume()
+        // Stay paused if the screen is dark; wakeUp() resumes the page.
+        if (webAlive && !dimmed) { web.resumeTimers(); web.onResume() }
         hideSystemBars()
     }
 
