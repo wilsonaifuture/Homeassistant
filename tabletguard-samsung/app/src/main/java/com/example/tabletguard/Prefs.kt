@@ -1,0 +1,42 @@
+package com.example.tabletguard
+
+import android.content.Context
+
+/** All user settings, stored in SharedPreferences. */
+class Prefs(context: Context) {
+    private val sp = context.getSharedPreferences("tabletguard", Context.MODE_PRIVATE)
+
+    var dashboardUrl: String
+        get() = sp.getString("dashboardUrl", "https://www.google.com")!!
+        set(v) = sp.edit().putString("dashboardUrl", v).apply()
+
+    /** Seconds with nobody looking before the screen goes dark. */
+    var idleSeconds: Int
+        get() = sp.getInt("idleSeconds", 60)
+        set(v) = sp.edit().putInt("idleSeconds", v).apply()
+
+    /** Turn the charger ON at or below this %. */
+    var lowPercent: Int
+        get() = sp.getInt("lowPercent", 20)
+        set(v) = sp.edit().putInt("lowPercent", v).apply()
+
+    /** Turn the charger OFF at or above this %. */
+    var highPercent: Int
+        get() = sp.getInt("highPercent", 80)
+        set(v) = sp.edit().putInt("highPercent", v).apply()
+
+    /** Turn the charger OFF if the battery gets hotter than this (°C). */
+    var maxTempC: Int
+        get() = sp.getInt("maxTempC", 42)
+        set(v) = sp.edit().putInt("maxTempC", v).apply()
+
+    /** URL called (HTTP POST) to switch the smart plug ON. Empty = disabled. */
+    var chargeOnUrl: String
+        get() = sp.getString("chargeOnUrl", "")!!
+        set(v) = sp.edit().putString("chargeOnUrl", v).apply()
+
+    /** URL called (HTTP POST) to switch the smart plug OFF. Empty = disabled. */
+    var chargeOffUrl: String
+        get() = sp.getString("chargeOffUrl", "")!!
+        set(v) = sp.edit().putString("chargeOffUrl", v).apply()
+}
