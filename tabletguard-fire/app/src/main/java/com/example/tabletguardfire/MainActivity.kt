@@ -449,16 +449,24 @@ class MainActivity : ComponentActivity() {
   }
   function sr(el) { return el && el.shadowRoot; }
   function apply() {
-    var main = sr(document.querySelector('home-assistant'));
+    var ha = document.querySelector('home-assistant');
+    // HA's own built-in kiosk mode: hides the sidebar completely and the header buttons.
+    if (ha && ha.hass && !ha.hass.kioskMode) {
+      window.dispatchEvent(new CustomEvent('hass-kiosk-mode', { detail: { enable: true } }));
+    }
+    var main = sr(ha);
     main = main && sr(main.querySelector('home-assistant-main'));
     if (!main) return;
-    addStyle(main, 'ha-sidebar{display:none!important} ha-drawer{--mdc-drawer-width:0px!important}');
-    var lovelace = main.querySelector('ha-panel-lovelace');
+    addStyle(main, ':host{--ha-sidebar-width:0px!important;--ha-top-app-bar-width:100%!important}' +
+      ' ha-sidebar{display:none!important}');
+    var lovelace = main.querySelector('ha-drawer partial-panel-resolver ha-panel-lovelace') ||
+      main.querySelector('ha-panel-lovelace');
     var root = sr(lovelace);
     root = root && sr(root.querySelector('hui-root'));
-    addStyle(root, '.header,.toolbar,app-header{display:none!important}' +
-      ' :host{--header-height:0px!important}' +
-      ' #view{padding-top:0!important;margin-top:0!important;min-height:100vh!important}');
+    // Hide the top bar ("Kitchen" title, search, Assist) and remove the space it used.
+    addStyle(root, ':host{--header-height:0px!important}' +
+      ' .header{display:none!important}' +
+      ' hui-view-container{padding-top:0!important}');
   }
   apply();
   setInterval(apply, 1000);
