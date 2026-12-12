@@ -31,6 +31,7 @@ class BatteryController(
     private var lastRequest: Boolean? = null   // true = asked ON, false = asked OFF
     private var lastRequestAt = 0L
     private var lastFailed = false             // true = the last webhook did not succeed
+    private var requestSeq = 0                 // id of the newest webhook; older answers are ignored
     private var stopped = false
 
     // Last known battery state, so a retry can run without a new battery broadcast.
@@ -77,6 +78,8 @@ class BatteryController(
         when {
             lastPlugged && (lastPct >= prefs.highPercent || tooHot) -> requestCharging(false, lastPct)
             !lastPlugged && lastPct <= prefs.lowPercent && !tooHot -> requestCharging(true, lastPct)
+            // Nothing to switch any more (e.g. the plug changed by itself): drop an old error.
+            else -> { lastFailed = false; handler.removeCallbacks(retry) }
         }
         publish()
     }
@@ -103,6 +106,7 @@ class BatteryController(
         if (url.isBlank()) return
         lastRequest = on
         lastRequestAt = now
+        val seq = ++requestSeq
         thread(name = "charge-webhook") {
             var ok = false
             var conn: HttpURLConnection? = null
@@ -130,13 +134,13 @@ class BatteryController(
             }
             // Back on the main thread: remember the result and refresh the chip.
             handler.post {
-                if (stopped) return@post
+                if (stopped || seq != requestSeq) return@post // a newer request took over
                 lastFailed = !ok
-                if (ok) {
-                    handler.removeCallbacks(retry)
-                } else {
-                    lastRequest = null // so the retry really sends again
-                    handler.removeCallbacks(retry)
+                handler.removeCallbacks(retry)
+                if (!ok) {
+                    // Let the same request go out again after 60 s (not 5 min), but not sooner,
+                    // even if more battery broadcasts arrive in between.
+                    lastRequestAt = SystemClock.elapsedRealtime() - (5 * 60_000L - 60_000L)
                     handler.postDelayed(retry, 60_000)
                 }
                 publish()

@@ -58,7 +58,24 @@ class MainActivity : ComponentActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private var wifiLock: WifiManager.WifiLock? = null
 
-    private val reloadPage = Runnable { web.loadUrl(prefs.dashboardUrl) }
+    // False once the WebView is destroyed (renderer crash or onDestroy): it must not be touched after that.
+    private var webAlive = true
+
+    private fun loadDashboard() {
+        if (webAlive && !isDestroyed) web.loadUrl(prefs.dashboardUrl)
+    }
+
+    /** Stops all pending reloads, then removes and frees the WebView. Safe to call twice. */
+    private fun destroyWeb() {
+        if (!webAlive) return
+        webAlive = false
+        handler.removeCallbacks(reloadPage)
+        handler.removeCallbacks(reloadIfError)
+        (web.parent as? ViewGroup)?.removeView(web)
+        web.destroy()
+    }
+
+    private val reloadPage = Runnable { loadDashboard() }
 
     // True while the dashboard page failed to load (HA down, Wi-Fi gone, HTTP 5xx).
     private var pageError = false
@@ -69,12 +86,12 @@ class MainActivity : ComponentActivity() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     // Network came back: reload, but only if the page was in error.
-    private val reloadIfError = Runnable { if (pageError) web.loadUrl(prefs.dashboardUrl) }
+    private val reloadIfError = Runnable { if (pageError) loadDashboard() }
 
     /** Every 5 minutes: if the page is still in error, try again (cheap safety net). */
     private val watchdog = object : Runnable {
         override fun run() {
-            if (pageError) web.loadUrl(prefs.dashboardUrl)
+            if (pageError) loadDashboard()
             handler.postDelayed(this, 5 * 60_000L)
         }
     }
@@ -83,6 +100,7 @@ class MainActivity : ComponentActivity() {
 
     /** Marks the main page as failed, shows it on the chip and retries in 15 s. */
     private fun markPageError() {
+        if (!webAlive) return
         loadHadError = true
         pageError = true
         updateStatus()
@@ -159,6 +177,10 @@ class MainActivity : ComponentActivity() {
                     crashTimes.removeAll { now - it > 10 * 60_000L }
                 }
                 val tooMany = synchronized(crashTimes) { crashTimes.size > 3 }
+                // The dead WebView must not be used or drawn again: free it now.
+                destroyWeb()
+                pageError = true
+                updateStatus()
                 if (tooMany) handler.postDelayed(recreateLater, 60_000) else recreate()
                 return true
             }
@@ -168,7 +190,7 @@ class MainActivity : ComponentActivity() {
         status.setOnLongClickListener { showSettings(); true }
         // Back never leaves the kiosk: it only goes back inside the web page.
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() { if (web.canGoBack()) web.goBack() }
+            override fun handleOnBackPressed() { if (webAlive && web.canGoBack()) web.goBack() }
         })
         hideSystemBars()
 
@@ -321,20 +343,20 @@ class MainActivity : ComponentActivity() {
                 prefs.maxTempC = temp.text.toString().toIntOrNull()?.coerceIn(30, 60) ?: 42
                 prefs.chargeOnUrl = onUrl.text.toString().trim()
                 prefs.chargeOffUrl = offUrl.text.toString().trim()
-                web.loadUrl(prefs.dashboardUrl)
+                loadDashboard()
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
     override fun onPause() {
-        web.onPause()
+        if (webAlive) web.onPause()
         super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
-        web.onResume()
+        if (webAlive) web.onResume()
         hideSystemBars()
     }
 
@@ -351,8 +373,7 @@ class MainActivity : ComponentActivity() {
         battery?.stop()
         wifiLock?.release()
         // Free the WebView (it holds a lot of memory on this tablet).
-        (web.parent as? ViewGroup)?.removeView(web)
-        web.destroy()
+        destroyWeb()
         super.onDestroy()
     }
 
