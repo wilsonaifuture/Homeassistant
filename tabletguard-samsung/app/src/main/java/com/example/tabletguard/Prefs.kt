@@ -7,7 +7,7 @@ class Prefs(context: Context) {
     private val sp = context.getSharedPreferences("tabletguard", Context.MODE_PRIVATE)
 
     var dashboardUrl: String
-        get() = sp.getString("dashboardUrl", "http://10.127.1.248/")!!
+        get() = sp.getString("dashboardUrl", "http://10.127.1.248/dashboard-living-room/home")!!
         set(v) = sp.edit().putString("dashboardUrl", v).apply()
 
     /** Seconds with nobody looking before the screen goes dark. */
