@@ -49,4 +49,9 @@ class Prefs(context: Context) {
     var zoomPercent: Int
         get() = sp.getInt("zoomPercent", 100)
         set(v) = sp.edit().putInt("zoomPercent", v).apply()
+
+    /** Swipe left/right on the dashboard to go to the next/previous view. */
+    var swipeViews: Boolean
+        get() = sp.getBoolean("swipeViews", true)
+        set(v) = sp.edit().putBoolean("swipeViews", v).apply()
 }

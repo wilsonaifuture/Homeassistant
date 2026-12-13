@@ -181,6 +181,7 @@ class MainActivity : ComponentActivity() {
             // A load that finished without any error means the dashboard is back.
             override fun onPageFinished(view: WebView, url: String?) {
                 if (prefs.fullScreen) view.evaluateJavascript(HIDE_HA_CHROME_JS, null)
+                if (prefs.swipeViews) view.evaluateJavascript(SWIPE_VIEWS_JS, null)
                 applyZoom(view)
                 if (!loadHadError && pageError) {
                     pageError = false
@@ -364,6 +365,10 @@ class MainActivity : ComponentActivity() {
         val onUrl = field("http://10.127.1.248/api/webhook/samsung_charge_on", prefs.chargeOnUrl)
         val offUrl = field("http://10.127.1.248/api/webhook/samsung_charge_off", prefs.chargeOffUrl)
         val zoom = field("100", prefs.zoomPercent.toString(), true)
+        val swipe = CheckBox(this).apply {
+            text = "Swipe left/right to change dashboard page"
+            isChecked = prefs.swipeViews
+        }
         val fullScreen = CheckBox(this).apply {
             text = "Full screen (hide the HA sidebar and top bar)"
             isChecked = prefs.fullScreen
@@ -374,6 +379,7 @@ class MainActivity : ComponentActivity() {
             setPadding(48, 16, 48, 16)
             addView(TextView(this@MainActivity).apply { text = versionLine })
             addView(fullScreen)
+            addView(swipe)
             addView(label("Page zoom % (100 = normal, 125 = bigger)")); addView(zoom)
             addView(label("Dashboard URL")); addView(url)
             // No typing needed: open the wanted dashboard in HA first, then press this.
@@ -437,6 +443,7 @@ class MainActivity : ComponentActivity() {
                     web.evaluateJavascript(SHOW_HA_CHROME_JS, null)
                 }
                 prefs.fullScreen = fullScreen.isChecked
+                prefs.swipeViews = swipe.isChecked
                 prefs.zoomPercent = zoom.text.toString().toIntOrNull()?.coerceIn(50, 200) ?: 100
                 loadDashboard()
             }
@@ -572,6 +579,77 @@ class MainActivity : ComponentActivity() {
 """
 
         /** Undo for HIDE_HA_CHROME_JS: let HA show its sidebar again after the reload. */
+        /**
+         * Swipe left/right anywhere on the dashboard to go to the next/previous view
+         * (HA has no swipe of its own). It cycles through the dashboard's normal views
+         * in order, skipping subviews and hidden views, and wraps around. Only a long,
+         * mostly sideways, quick swipe counts, so tapping a light icon never changes
+         * page, and swipes that start on a slider, map, text box or pop-up are ignored.
+         */
+        private const val SWIPE_VIEWS_JS = """
+(function () {
+  if (window.__tgSwipe) return;
+  window.__tgSwipe = true;
+  function sr(el) { return el && el.shadowRoot; }
+  function huiRoot() {
+    var main = sr(document.querySelector('home-assistant'));
+    main = main && sr(main.querySelector('home-assistant-main'));
+    var resolver = main && main.querySelector('partial-panel-resolver');
+    if (!resolver) return null;
+    for (var i = 0; i < resolver.children.length; i++) {
+      var r = sr(resolver.children[i]);
+      r = r && r.querySelector('hui-root');
+      if (r) return r;
+    }
+    return null;
+  }
+  function go(step) {
+    var root = huiRoot();
+    var views = root && root.lovelace && root.lovelace.config && root.lovelace.config.views;
+    if (!views || !views.length) return;
+    var parts = location.pathname.split('/').filter(function (p) { return p; });
+    if (!parts.length) return;
+    var dash = parts[0], cur = parts[1] || '0';
+    var list = [];
+    views.forEach(function (v, i) {
+      if (v.subview || v.visible === false) return;
+      list.push({ key: v.path || String(i), index: i });
+    });
+    if (list.length < 2) return;
+    var pos = -1;
+    for (var j = 0; j < list.length; j++) {
+      if (list[j].key === cur || String(list[j].index) === cur) { pos = j; break; }
+    }
+    if (pos < 0) return; // on a subview: leave it to HA's back arrow
+    var next = list[(pos + step + list.length) % list.length];
+    history.pushState(null, '', '/' + dash + '/' + next.key);
+    window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } }));
+  }
+  var BLOCK = /slider|input|textarea|select|map|dialog|more-info|scroll|tab|carousel|swiper/i;
+  var sx = 0, sy = 0, st = 0, ok = false;
+  window.addEventListener('touchstart', function (e) {
+    ok = e.touches.length === 1;
+    if (!ok) return;
+    var path = e.composedPath ? e.composedPath() : [];
+    for (var i = 0; i < path.length; i++) {
+      var n = path[i];
+      if (n && n.tagName && (BLOCK.test(n.tagName) || (n.type && n.type === 'range'))) { ok = false; return; }
+    }
+    sx = e.touches[0].clientX; sy = e.touches[0].clientY; st = Date.now();
+  }, { capture: true, passive: true });
+  window.addEventListener('touchend', function (e) {
+    if (!ok) return;
+    ok = false;
+    var t = e.changedTouches[0];
+    var dx = t.clientX - sx, dy = t.clientY - sy;
+    var min = Math.max(120, window.innerWidth * 0.2);
+    if (Math.abs(dx) >= min && Math.abs(dy) < Math.abs(dx) * 0.5 && Date.now() - st < 800) {
+      go(dx < 0 ? 1 : -1);
+    }
+  }, { capture: true, passive: true });
+})();
+"""
+
         private const val SHOW_HA_CHROME_JS =
             "try { localStorage.setItem('dockedSidebar', '\"docked\"'); } catch (e) {}" +
                 "window.dispatchEvent(new CustomEvent('hass-kiosk-mode', { detail: { enable: false } }));"

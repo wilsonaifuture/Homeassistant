@@ -18,6 +18,10 @@ Long-press the status chip in the bottom-right corner to open **Settings**.
 
 - **Home app kiosk:** TabletGuard can be the default Home app, so it starts after every
   reboot and the Home button returns to it. A **BOOT_COMPLETED** receiver is a backup start.
+- **Swipe between dashboard pages:** swipe left or right to go to the next or previous view of
+  the current dashboard (subviews and hidden views are skipped; it wraps around). Only a long,
+  mostly sideways swipe counts, so taps on icons never change page. Turn it off in Settings.
+- **Full screen** hides the HA sidebar and top bar (HA kiosk mode); **Page zoom %** makes the page bigger or smaller.
 - **Shows over the lock screen** and turns the screen on (and dismisses the lock screen if
   there is no PIN).
 - **Wi-Fi lock** while the app is open, so the dashboard and the plug webhook keep working
