@@ -74,4 +74,9 @@ class Prefs(context: Context) {
     var alertEntities: String
         get() = sp.getString("alertEntities", "binary_sensor.basement_water_leak")!!
         set(v) = sp.edit().putString("alertEntities", v).apply()
+
+    /** Size of the HA clock card's big digits in px (0 = HA's own size). */
+    var clockSizePx: Int
+        get() = sp.getInt("clockSizePx", 120)
+        set(v) = sp.edit().putInt("clockSizePx", v).apply()
 }

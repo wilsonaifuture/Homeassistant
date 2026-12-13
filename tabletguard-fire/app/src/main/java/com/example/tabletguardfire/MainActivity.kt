@@ -555,6 +555,7 @@ class MainActivity : ComponentActivity() {
         val onUrl = field("http://10.127.1.248/api/webhook/fire2_charge_on", prefs.chargeOnUrl)
         val offUrl = field("http://10.127.1.248/api/webhook/fire2_charge_off", prefs.chargeOffUrl)
         val zoom = field("100", prefs.zoomPercent.toString(), true)
+        val clockSize = field("120", prefs.clockSizePx.toString(), true)
         val statusUrlField = field("http://10.127.1.248/api/webhook/fire2_status", prefs.statusUrl)
         val alerts = field("binary_sensor.basement_water_leak", prefs.alertEntities)
         val nightOn = CheckBox(this).apply {
@@ -574,6 +575,7 @@ class MainActivity : ComponentActivity() {
             addView(TextView(this@MainActivity).apply { text = versionLine })
             addView(fullScreen)
             addView(label("Page zoom % (100 = normal, 125 = bigger)")); addView(zoom)
+            addView(label("Clock size in px (0 = HA default)")); addView(clockSize)
             addView(label("Dashboard URL")); addView(url)
             // No typing needed: open the wanted dashboard in HA first, then press this.
             addView(Button(this@MainActivity).apply {
@@ -621,6 +623,7 @@ class MainActivity : ComponentActivity() {
                 }
                 prefs.fullScreen = fullScreen.isChecked
                 prefs.zoomPercent = zoom.text.toString().toIntOrNull()?.coerceIn(50, 200) ?: 100
+                prefs.clockSizePx = clockSize.text.toString().toIntOrNull()?.coerceIn(0, 400) ?: 120
                 loadDashboard()
             }
             .setNegativeButton("Cancel", null)
@@ -639,6 +642,13 @@ class MainActivity : ComponentActivity() {
     private fun applyZoom(view: WebView) {
         val z = prefs.zoomPercent / 100.0
         view.evaluateJavascript("document.documentElement.style.zoom = '$z';", null)
+        // Bigger clock digits: the HA clock card reads this CSS variable (it passes into shadow DOM).
+        val clock = prefs.clockSizePx
+        val js = if (clock > 0)
+            "document.documentElement.style.setProperty('--ha-clock-card-digital-font-size-large', '${clock}px');"
+        else
+            "document.documentElement.style.removeProperty('--ha-clock-card-digital-font-size-large');"
+        view.evaluateJavascript(js, null)
     }
 
     private fun showKeyboard(v: View) {
