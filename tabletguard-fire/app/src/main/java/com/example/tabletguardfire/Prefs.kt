@@ -79,4 +79,21 @@ class Prefs(context: Context) {
     var clockSizePx: Int
         get() = sp.getInt("clockSizePx", 120)
         set(v) = sp.edit().putInt("clockSizePx", v).apply()
+
+    /** Dim hours: while awake in this window the screen runs at dimPercent of normal brightness. */
+    var dimEnabled: Boolean
+        get() = sp.getBoolean("dimEnabled", true)
+        set(v) = sp.edit().putBoolean("dimEnabled", v).apply()
+
+    var dimStart: String
+        get() = sp.getString("dimStart", "23:00")!!
+        set(v) = sp.edit().putString("dimStart", v).apply()
+
+    var dimEnd: String
+        get() = sp.getString("dimEnd", "06:15")!!
+        set(v) = sp.edit().putString("dimEnd", v).apply()
+
+    var dimPercent: Int
+        get() = sp.getInt("dimPercent", 50)
+        set(v) = sp.edit().putInt("dimPercent", v).apply()
 }

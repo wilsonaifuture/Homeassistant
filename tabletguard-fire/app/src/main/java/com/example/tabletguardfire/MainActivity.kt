@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.text.InputType
 import android.util.Log
 import android.view.MotionEvent
@@ -135,6 +136,7 @@ class MainActivity : ComponentActivity() {
     private var faceText = "Camera starting…"
     // True while night mode is active (camera off). Updated once a second by idleCheck.
     private var nightActive = false
+    private var dimHoursActive = false
     // Which alert the alarm is showing now: an entity id, or null for the cooking timer.
     private var alarmSource: String? = null
     // Alert entities the user tapped "stop" on; they stay quiet until they go off again.
@@ -341,6 +343,12 @@ class MainActivity : ComponentActivity() {
                 lookingStreak = 0
                 if (night) presence?.pause() else presence?.resume()
             }
+            // Dim hours: switch between half and normal brightness only when the state changes.
+            val dimHours = isDimHours()
+            if (dimHours != dimHoursActive) {
+                dimHoursActive = dimHours
+                if (!dimmed) applyAwakeBrightness()
+            }
             val idleMs = SystemClock.elapsedRealtime() - lastSeenAt
             if (!dimmed && !cookingAlarm.ringing && idleMs > prefs.idleSeconds * 1000L) goDark()
             updateStatus() // refresh the countdown every second
@@ -403,10 +411,16 @@ class MainActivity : ComponentActivity() {
     }
 
     /** True inside the night window (local time), if night mode is on. Handles windows past midnight. */
-    private fun isNight(): Boolean {
-        if (!prefs.nightEnabled) return false
-        val start = parseHm(prefs.nightStart) ?: return false
-        val end = parseHm(prefs.nightEnd) ?: return false
+    private fun isNight(): Boolean =
+        prefs.nightEnabled && inTimeWindow(prefs.nightStart, prefs.nightEnd)
+
+    private fun isDimHours(): Boolean =
+        prefs.dimEnabled && inTimeWindow(prefs.dimStart, prefs.dimEnd)
+
+    /** True if the local time is between startText and endText (HH:MM), also across midnight. */
+    private fun inTimeWindow(startText: String, endText: String): Boolean {
+        val start = parseHm(startText) ?: return false
+        val end = parseHm(endText) ?: return false
         if (start == end) return false
         val c = Calendar.getInstance()
         val now = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
@@ -491,8 +505,22 @@ class MainActivity : ComponentActivity() {
         dimmed = false
         presence?.fastMode = false
         dim.visibility = View.GONE
-        setBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) // back to system brightness
+        applyAwakeBrightness()
         if (webAlive) { web.resumeTimers(); web.onResume() }
+    }
+
+    /** Normal system brightness, or dimPercent of it during dim hours. */
+    private fun applyAwakeBrightness() {
+        if (!isDimHours()) {
+            setBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) // back to system brightness
+            return
+        }
+        val system = try {
+            Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f
+        } catch (e: Exception) {
+            0.5f
+        }
+        setBrightness((system * prefs.dimPercent / 100f).coerceIn(0.02f, 1f))
     }
 
     private fun setBrightness(value: Float) {
@@ -564,6 +592,13 @@ class MainActivity : ComponentActivity() {
         }
         val nightStartField = field("23:00", prefs.nightStart)
         val nightEndField = field("06:00", prefs.nightEnd)
+        val dimOn = CheckBox(this).apply {
+            text = "Dim hours: lower brightness while awake"
+            isChecked = prefs.dimEnabled
+        }
+        val dimStartField = field("23:00", prefs.dimStart)
+        val dimEndField = field("06:15", prefs.dimEnd)
+        val dimPercentField = field("50", prefs.dimPercent.toString(), true)
         val fullScreen = CheckBox(this).apply {
             text = "Full screen (hide the HA sidebar and top bar)"
             isChecked = prefs.fullScreen
@@ -593,6 +628,10 @@ class MainActivity : ComponentActivity() {
             addView(nightOn)
             addView(label("Night starts (HH:MM)")); addView(nightStartField)
             addView(label("Night ends (HH:MM)")); addView(nightEndField)
+            addView(dimOn)
+            addView(label("Dim starts (HH:MM)")); addView(dimStartField)
+            addView(label("Dim ends (HH:MM)")); addView(dimEndField)
+            addView(label("Dim brightness % of normal")); addView(dimPercentField)
         }
 
         AlertDialog.Builder(this)
@@ -617,6 +656,12 @@ class MainActivity : ComponentActivity() {
                 // Only accept a valid HH:MM; otherwise keep the old time.
                 parseHm(nightStartField.text.toString())?.let { prefs.nightStart = formatHm(it) }
                 parseHm(nightEndField.text.toString())?.let { prefs.nightEnd = formatHm(it) }
+                prefs.dimEnabled = dimOn.isChecked
+                parseHm(dimStartField.text.toString())?.let { prefs.dimStart = formatHm(it) }
+                parseHm(dimEndField.text.toString())?.let { prefs.dimEnd = formatHm(it) }
+                prefs.dimPercent = dimPercentField.text.toString().toIntOrNull()?.coerceIn(5, 100) ?: 50
+                dimHoursActive = isDimHours()
+                if (!dimmed) applyAwakeBrightness()
                 if (prefs.fullScreen && !fullScreen.isChecked && webAlive) {
                     // Turning full screen off: bring HA's sidebar back (takes effect on the reload below).
                     web.evaluateJavascript(SHOW_HA_CHROME_JS, null)
