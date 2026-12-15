@@ -307,7 +307,11 @@ class MainActivity : ComponentActivity() {
     private fun onDoorbell(on: Boolean) {
         if (on == doorbellOn) return
         doorbellOn = on
-        if (!on) return
+        if (!on) {
+            // Ringing is over (HA keeps it on 30 s): go dark soon unless someone is looking.
+            lastSeenAt = SystemClock.elapsedRealtime() - prefs.idleSeconds * 1000L + 2000L
+            return
+        }
         markPresent()
         val v = prefs.doorbellView.trim()
         if (v.isNotEmpty() && webAlive) {
