@@ -25,6 +25,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
+import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -46,6 +47,7 @@ import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import org.json.JSONObject
 
 /**
  * Kiosk screen: shows a web dashboard full-screen, keeps the battery between
@@ -123,6 +125,8 @@ class MainActivity : ComponentActivity() {
     }
 
     @Volatile private var lastSeenAt = SystemClock.elapsedRealtime()
+    /** True while the doorbell entity is on: the screen stays awake. */
+    private var doorbellOn = false
     @Volatile private var dimmed = false
     private var lookingStreak = 0
     @Volatile private var batteryText = "Battery …"
@@ -162,6 +166,15 @@ class MainActivity : ComponentActivity() {
         status = findViewById(R.id.status)
         dim = findViewById(R.id.dim)
 
+        // The page tells us when the doorbell rings through window.TabletGuard.
+        web.addJavascriptInterface(object {
+            // Runs on a WebView background thread; a late call after onDestroy is dropped.
+            @JavascriptInterface
+            fun doorbell(on: Boolean) {
+                runOnUiThread { if (!isDestroyed) onDoorbell(on) }
+            }
+        }, "TabletGuard")
+
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
         // Let the doorbell live view (video) start without a tap.
@@ -182,6 +195,10 @@ class MainActivity : ComponentActivity() {
             override fun onPageFinished(view: WebView, url: String?) {
                 if (prefs.fullScreen) view.evaluateJavascript(HIDE_HA_CHROME_JS, null)
                 if (prefs.swipeViews) view.evaluateJavascript(SWIPE_VIEWS_JS, null)
+                if (prefs.doorbellWake) {
+                    view.evaluateJavascript("window.__tgDoorbellId = " + JSONObject.quote(prefs.doorbellEntity) + ";", null)
+                    view.evaluateJavascript(DOORBELL_JS, null)
+                }
                 applyZoom(view)
                 if (!loadHadError && pageError) {
                     pageError = false
@@ -266,6 +283,7 @@ class MainActivity : ComponentActivity() {
     /** Runs every second: go dark after idleSeconds with nobody looking. */
     private val idleCheck = object : Runnable {
         override fun run() {
+            if (doorbellOn) lastSeenAt = SystemClock.elapsedRealtime() // stay awake while it rings
             val idleMs = SystemClock.elapsedRealtime() - lastSeenAt
             if (!dimmed && idleMs > prefs.idleSeconds * 1000L) goDark()
             handler.postDelayed(this, 1000)
@@ -285,6 +303,19 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    /** Doorbell rang (on) or stopped (off): wake at once, show the doorbell view. */
+    private fun onDoorbell(on: Boolean) {
+        if (on == doorbellOn) return
+        doorbellOn = on
+        if (!on) return
+        markPresent()
+        val v = prefs.doorbellView.trim()
+        if (v.isNotEmpty() && webAlive) {
+            web.evaluateJavascript("window.__tgGoView = " + JSONObject.quote(v) + ";", null)
+            web.evaluateJavascript(GO_VIEW_JS, null)
+        }
+    }
+
     private fun markPresent() {
         lastSeenAt = SystemClock.elapsedRealtime()
         if (dimmed) wakeUp()
@@ -297,7 +328,8 @@ class MainActivity : ComponentActivity() {
         presence?.minIntervalMs = 300L // dark: check ~3x a second so it wakes quickly
         // Save battery: stop the dashboard drawing and running JavaScript while nobody
         // can see it. The HA page reconnects by itself when it resumes.
-        if (webAlive) { web.onPause(); web.pauseTimers() }
+        // (Not when doorbell wake is on: the page must keep watching the doorbell.)
+        if (webAlive && !prefs.doorbellWake) { web.onPause(); web.pauseTimers() }
     }
 
     private fun wakeUp() {
@@ -365,6 +397,12 @@ class MainActivity : ComponentActivity() {
         val onUrl = field("http://10.127.1.248/api/webhook/samsung_charge_on", prefs.chargeOnUrl)
         val offUrl = field("http://10.127.1.248/api/webhook/samsung_charge_off", prefs.chargeOffUrl)
         val zoom = field("100", prefs.zoomPercent.toString(), true)
+        val doorbell = CheckBox(this).apply {
+            text = "Wake the screen when the doorbell rings"
+            isChecked = prefs.doorbellWake
+        }
+        val doorbellEntity = field("input_boolean.doorbell_ringing", prefs.doorbellEntity)
+        val doorbellView = field("info", prefs.doorbellView)
         val swipe = CheckBox(this).apply {
             text = "Swipe left/right to change dashboard page"
             isChecked = prefs.swipeViews
@@ -380,6 +418,9 @@ class MainActivity : ComponentActivity() {
             addView(TextView(this@MainActivity).apply { text = versionLine })
             addView(fullScreen)
             addView(swipe)
+            addView(doorbell)
+            addView(label("Doorbell entity (on = ringing)")); addView(doorbellEntity)
+            addView(label("Dashboard view to show when it rings (empty = stay)")); addView(doorbellView)
             addView(label("Page zoom % (100 = normal, 125 = bigger)")); addView(zoom)
             addView(label("Dashboard URL")); addView(url)
             // No typing needed: open the wanted dashboard in HA first, then press this.
@@ -444,6 +485,9 @@ class MainActivity : ComponentActivity() {
                 }
                 prefs.fullScreen = fullScreen.isChecked
                 prefs.swipeViews = swipe.isChecked
+                prefs.doorbellWake = doorbell.isChecked
+                prefs.doorbellEntity = doorbellEntity.text.toString().trim().ifEmpty { "input_boolean.doorbell_ringing" }
+                prefs.doorbellView = doorbellView.text.toString().trim().trim('/')
                 prefs.zoomPercent = zoom.text.toString().toIntOrNull()?.coerceIn(50, 200) ?: 100
                 loadDashboard()
             }
@@ -505,7 +549,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         // Stay paused if the screen is dark; wakeUp() resumes the page.
-        if (webAlive && !dimmed) { web.resumeTimers(); web.onResume() }
+        if (webAlive && (!dimmed || prefs.doorbellWake)) { web.resumeTimers(); web.onResume() }
         hideSystemBars()
     }
 
@@ -586,6 +630,41 @@ class MainActivity : ComponentActivity() {
          * mostly sideways, quick swipe counts, so tapping a light icon never changes
          * page, and swipes that start on a slider, map, text box or pop-up are ignored.
          */
+        /**
+         * Watches the doorbell entity in the page's live HA state (no token needed: the
+         * page is already logged in) and tells the app through window.TabletGuard when it
+         * turns on or off. The app puts the entity id in window.__tgDoorbellId.
+         */
+        private const val DOORBELL_JS = """
+(function () {
+  if (window.__tgDoorbell) return;
+  window.__tgDoorbell = true;
+  var last = null;
+  setInterval(function () {
+    var ha = document.querySelector('home-assistant');
+    var st = ha && ha.hass && ha.hass.states;
+    if (!st) return;
+    var e = st[window.__tgDoorbellId];
+    var on = !!e && e.state === 'on';
+    if (on !== last) {
+      last = on;
+      try { window.TabletGuard.doorbell(on); } catch (x) {}
+    }
+  }, 500);
+})();
+"""
+
+        /** Goes to view window.__tgGoView of the dashboard shown now (no reload). */
+        private const val GO_VIEW_JS = """
+(function () {
+  var v = window.__tgGoView;
+  var parts = location.pathname.split('/').filter(function (p) { return p; });
+  if (!v || !parts.length || parts[1] === v) return;
+  history.pushState(null, '', '/' + parts[0] + '/' + v);
+  window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } }));
+})();
+"""
+
         private const val SWIPE_VIEWS_JS = """
 (function () {
   if (window.__tgSwipe) return;

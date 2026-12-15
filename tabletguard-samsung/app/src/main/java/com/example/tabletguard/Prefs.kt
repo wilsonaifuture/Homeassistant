@@ -54,4 +54,18 @@ class Prefs(context: Context) {
     var swipeViews: Boolean
         get() = sp.getBoolean("swipeViews", true)
         set(v) = sp.edit().putBoolean("swipeViews", v).apply()
+
+    /** Wake the screen (and show doorbellView) while doorbellEntity is "on". */
+    var doorbellWake: Boolean
+        get() = sp.getBoolean("doorbellWake", true)
+        set(v) = sp.edit().putBoolean("doorbellWake", v).apply()
+
+    var doorbellEntity: String
+        get() = sp.getString("doorbellEntity", "input_boolean.doorbell_ringing")!!
+        set(v) = sp.edit().putString("doorbellEntity", v).apply()
+
+    /** View path of the dashboard to switch to when it rings; empty = stay on the page. */
+    var doorbellView: String
+        get() = sp.getString("doorbellView", "info")!!
+        set(v) = sp.edit().putString("doorbellView", v).apply()
 }
