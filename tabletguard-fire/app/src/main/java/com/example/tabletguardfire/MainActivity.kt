@@ -337,6 +337,7 @@ class MainActivity : ComponentActivity() {
                 updateStatus()
             }
         }.also {
+            it.minFaceFraction = prefs.minFacePercent / 100f
             it.start()
             if (nightActive) it.pause() // permission came late, but it is night already
         }
@@ -615,6 +616,7 @@ class MainActivity : ComponentActivity() {
         val onUrl = field("http://10.127.1.248/api/webhook/fire2_charge_on", prefs.chargeOnUrl)
         val offUrl = field("http://10.127.1.248/api/webhook/fire2_charge_off", prefs.chargeOffUrl)
         val zoom = field("100", prefs.zoomPercent.toString(), true)
+        val minFace = field("15", prefs.minFacePercent.toString(), true)
         val clockSize = field("120", prefs.clockSizePx.toString(), true)
         val statusUrlField = field("http://10.127.1.248/api/webhook/fire2_status", prefs.statusUrl)
         val alerts = field("binary_sensor.basement_water_leak", prefs.alertEntities)
@@ -643,6 +645,7 @@ class MainActivity : ComponentActivity() {
             addView(TextView(this@MainActivity).apply { text = versionLine })
             addView(fullScreen)
             addView(label("Page zoom % (100 = normal, 125 = bigger)")); addView(zoom)
+            addView(label("Wake distance: face size % (15 = normal, 25 = closer, 35 = very close)")); addView(minFace)
             addView(label("Clock size in px (0 = HA default)")); addView(clockSize)
             addView(label("Dashboard URL")); addView(url)
             // No typing needed: open the wanted dashboard in HA first, then press this.
@@ -703,6 +706,8 @@ class MainActivity : ComponentActivity() {
                 }
                 prefs.fullScreen = fullScreen.isChecked
                 prefs.zoomPercent = zoom.text.toString().toIntOrNull()?.coerceIn(50, 200) ?: 100
+                prefs.minFacePercent = minFace.text.toString().toIntOrNull()?.coerceIn(5, 60) ?: 15
+                presence?.minFaceFraction = prefs.minFacePercent / 100f
                 prefs.clockSizePx = clockSize.text.toString().toIntOrNull()?.coerceIn(0, 400) ?: 120
                 loadDashboard()
             }

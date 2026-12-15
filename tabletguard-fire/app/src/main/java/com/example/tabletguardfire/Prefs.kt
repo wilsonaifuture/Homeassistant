@@ -101,4 +101,9 @@ class Prefs(context: Context) {
     var wakeEntities: String
         get() = sp.getString("wakeEntities", "input_boolean.doorbell_ringing")!!
         set(v) = sp.edit().putString("wakeEntities", v).apply()
+
+    /** Wake distance: a face must fill at least this % of the camera picture width. Bigger = closer. */
+    var minFacePercent: Int
+        get() = sp.getInt("minFacePercent", 15)
+        set(v) = sp.edit().putInt("minFacePercent", v).apply()
 }

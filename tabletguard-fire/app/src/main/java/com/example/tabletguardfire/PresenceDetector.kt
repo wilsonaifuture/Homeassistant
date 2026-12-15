@@ -42,6 +42,8 @@ class PresenceDetector(
     )
     /** Set true while the screen is dark: check faces ~3x a second so it wakes quickly. */
     @Volatile var fastMode = false
+    /** A face must be at least this wide (fraction of the picture width) to count. Bigger = must stand closer. */
+    @Volatile var minFaceFraction = 0.15f
     private var lastAnalyzed = 0L
 
     // Set once stop() is called, so late camera frames are simply dropped.
@@ -98,17 +100,22 @@ class PresenceDetector(
         lastAnalyzed = now
 
         try {
-            val input = InputImage.fromMediaImage(media, proxy.imageInfo.rotationDegrees)
+            val rotation = proxy.imageInfo.rotationDegrees
+            val input = InputImage.fromMediaImage(media, rotation)
+            // Face boxes are in the upright picture, so use the width after rotation.
+            val picWidth = if (rotation == 90 || rotation == 270) proxy.height else proxy.width
             detector.process(input)
                 .addOnSuccessListener { faces ->
                     if (stopped) return@addOnSuccessListener
-                    val looking = faces.count { f ->
+                    // Ignore faces that are too small, i.e. too far away.
+                    val near = faces.filter { it.boundingBox.width() >= picWidth * minFaceFraction }
+                    val looking = near.count { f ->
                         val facingScreen = abs(f.headEulerAngleY) < 25f && abs(f.headEulerAngleX) < 25f
                         val eyeOpen = (f.leftEyeOpenProbability ?: 1f) > 0.3f ||
                                       (f.rightEyeOpenProbability ?: 1f) > 0.3f
                         facingScreen && eyeOpen
                     }
-                    onResult(faces.size, looking)
+                    onResult(near.size, looking)
                 }
                 .addOnCompleteListener { proxy.close() }
         } catch (e: Exception) {
