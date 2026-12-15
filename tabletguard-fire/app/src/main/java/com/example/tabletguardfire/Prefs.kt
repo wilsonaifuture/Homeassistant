@@ -96,4 +96,9 @@ class Prefs(context: Context) {
     var dimPercent: Int
         get() = sp.getInt("dimPercent", 50)
         set(v) = sp.edit().putInt("dimPercent", v).apply()
+
+    /** Wake the screen at once (no alarm) while any of these HA entities is on, e.g. the doorbell. */
+    var wakeEntities: String
+        get() = sp.getString("wakeEntities", "input_boolean.doorbell_ringing")!!
+        set(v) = sp.edit().putString("wakeEntities", v).apply()
 }

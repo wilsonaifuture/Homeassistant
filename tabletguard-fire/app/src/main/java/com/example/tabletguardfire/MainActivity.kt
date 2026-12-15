@@ -137,6 +137,8 @@ class MainActivity : ComponentActivity() {
     // True while night mode is active (camera off). Updated once a second by idleCheck.
     private var nightActive = false
     private var dimHoursActive = false
+    // Wake entities (doorbell) that are on right now: keep the screen awake and bright.
+    private val wakeHolds = HashSet<String>()
     // Which alert the alarm is showing now: an entity id, or null for the cooking timer.
     private var alarmSource: String? = null
     // Alert entities the user tapped "stop" on; they stay quiet until they go off again.
@@ -214,6 +216,12 @@ class MainActivity : ComponentActivity() {
 
             // Nullable: JS may pass null/undefined, which must not throw on the bridge thread.
             @JavascriptInterface
+            fun wakeState(entityId: String?, on: Boolean) {
+                if (entityId.isNullOrEmpty()) return
+                runOnUiThread { if (!isDestroyed) onWakeState(entityId, on) }
+            }
+
+            @JavascriptInterface
             fun alertState(entityId: String?, on: Boolean, name: String?) {
                 if (entityId.isNullOrEmpty()) return
                 runOnUiThread { if (!isDestroyed) onAlertState(entityId, on, name ?: "") }
@@ -241,6 +249,7 @@ class MainActivity : ComponentActivity() {
                 if (prefs.fullScreen) view.evaluateJavascript(HIDE_HA_CHROME_JS, null)
                 applyZoom(view)
                 view.evaluateJavascript(alertIdsJs(), null)
+                view.evaluateJavascript(wakeIdsJs(), null)
                 view.evaluateJavascript(TIMER_JS, null)
                 if (!loadHadError && pageError) {
                     pageError = false
@@ -349,6 +358,7 @@ class MainActivity : ComponentActivity() {
                 dimHoursActive = dimHours
                 if (!dimmed) applyAwakeBrightness()
             }
+            if (wakeHolds.isNotEmpty()) lastSeenAt = SystemClock.elapsedRealtime() // doorbell: stay awake
             val idleMs = SystemClock.elapsedRealtime() - lastSeenAt
             if (!dimmed && !cookingAlarm.ringing && idleMs > prefs.idleSeconds * 1000L) goDark()
             updateStatus() // refresh the countdown every second
@@ -400,6 +410,28 @@ class MainActivity : ComponentActivity() {
     }
 
     /** The alert entity ids from the settings (comma separated, blanks removed). */
+    /** Doorbell etc.: wake the screen at once and keep it awake and bright while it is on. */
+    private fun onWakeState(entityId: String, on: Boolean) {
+        if (entityId !in wakeIds()) return
+        if (on) {
+            wakeHolds.add(entityId)
+            markPresent()
+        } else {
+            wakeHolds.remove(entityId)
+            lastSeenAt = SystemClock.elapsedRealtime() // then the normal idle countdown
+        }
+        if (!dimmed) applyAwakeBrightness()
+    }
+
+    private fun wakeIds(): List<String> =
+        prefs.wakeEntities.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+
+    private fun wakeIdsJs(): String {
+        val arr = JSONArray()
+        wakeIds().forEach { arr.put(it) }
+        return "window.__tgWakeIds = $arr;"
+    }
+
     private fun alertIds(): List<String> =
         prefs.alertEntities.split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
@@ -498,7 +530,7 @@ class MainActivity : ComponentActivity() {
         // can see it. The HA page reconnects by itself when it resumes.
         // ...but not while the cooking timer runs: the page must stay awake to see it finish.
         // Same when alert entities are set: the page must keep watching them (uses more battery).
-        if (webAlive && !timerActive && alertIds().isEmpty()) { web.onPause(); web.pauseTimers() }
+        if (webAlive && !timerActive && alertIds().isEmpty() && wakeIds().isEmpty()) { web.onPause(); web.pauseTimers() }
     }
 
     private fun wakeUp() {
@@ -511,7 +543,7 @@ class MainActivity : ComponentActivity() {
 
     /** Normal system brightness, or dimPercent of it during dim hours. */
     private fun applyAwakeBrightness() {
-        if (!isDimHours()) {
+        if (!isDimHours() || wakeHolds.isNotEmpty()) {
             setBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) // back to system brightness
             return
         }
@@ -586,6 +618,7 @@ class MainActivity : ComponentActivity() {
         val clockSize = field("120", prefs.clockSizePx.toString(), true)
         val statusUrlField = field("http://10.127.1.248/api/webhook/fire2_status", prefs.statusUrl)
         val alerts = field("binary_sensor.basement_water_leak", prefs.alertEntities)
+        val wakes = field("input_boolean.doorbell_ringing", prefs.wakeEntities)
         val nightOn = CheckBox(this).apply {
             text = "Night mode: camera off, stays dark"
             isChecked = prefs.nightEnabled
@@ -625,6 +658,7 @@ class MainActivity : ComponentActivity() {
             addView(label("Webhook to turn plug OFF (empty = off)")); addView(offUrl)
             addView(label("Webhook for tablet status (empty = off)")); addView(statusUrlField)
             addView(label("Wake + alarm when these turn on (comma separated)")); addView(alerts)
+            addView(label("Wake screen only (no alarm) while these are on, e.g. doorbell")); addView(wakes)
             addView(nightOn)
             addView(label("Night starts (HH:MM)")); addView(nightStartField)
             addView(label("Night ends (HH:MM)")); addView(nightEndField)
@@ -652,6 +686,7 @@ class MainActivity : ComponentActivity() {
                 prefs.chargeOffUrl = offUrl.text.toString().trim()
                 prefs.statusUrl = statusUrlField.text.toString().trim()
                 prefs.alertEntities = alerts.text.toString().trim()
+                prefs.wakeEntities = wakes.text.toString().trim()
                 prefs.nightEnabled = nightOn.isChecked
                 // Only accept a valid HH:MM; otherwise keep the old time.
                 parseHm(nightStartField.text.toString())?.let { prefs.nightStart = formatHm(it) }
@@ -814,6 +849,7 @@ class MainActivity : ComponentActivity() {
   window.__tgTimer = true;
   var last = '';
   var alertLast = {};
+  var wakeLast = {};
   setInterval(function () {
     try {
       var ha = document.querySelector('home-assistant');
@@ -825,7 +861,15 @@ class MainActivity : ComponentActivity() {
       var alarm = !!a && a.state === 'on';
       var key = active + '/' + alarm;
       if (key !== last) { last = key; window.TabletGuard.timerState(active, alarm); }
-      // Emergency alerts (water leak, doorbell). The app puts the entity ids in __tgAlertIds.
+      // Wake-only entities (doorbell ringing): report on/off changes.
+      var wids = window.__tgWakeIds || [];
+      for (var w = 0; w < wids.length; w++) {
+        var we = st[wids[w]];
+        if (!we) continue;
+        var won = we.state === 'on';
+        if (wakeLast[wids[w]] !== won) { wakeLast[wids[w]] = won; window.TabletGuard.wakeState(wids[w], won); }
+      }
+      // Emergency alerts (water leak). The app puts the entity ids in __tgAlertIds.
       var ids = window.__tgAlertIds || [];
       for (var i = 0; i < ids.length; i++) {
         var id = ids[i];
