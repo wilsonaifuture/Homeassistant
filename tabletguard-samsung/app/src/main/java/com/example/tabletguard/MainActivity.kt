@@ -283,7 +283,8 @@ class MainActivity : ComponentActivity() {
     /** Runs every second: go dark after idleSeconds with nobody looking. */
     private val idleCheck = object : Runnable {
         override fun run() {
-            if (doorbellOn) lastSeenAt = SystemClock.elapsedRealtime() // stay awake while it rings
+            // Stay awake while it rings, and while Settings is open.
+            if (doorbellOn || settingsOpen) lastSeenAt = SystemClock.elapsedRealtime()
             val idleMs = SystemClock.elapsedRealtime() - lastSeenAt
             if (!dimmed && idleMs > prefs.idleSeconds * 1000L) goDark()
             handler.postDelayed(this, 1000)
@@ -333,15 +334,25 @@ class MainActivity : ComponentActivity() {
         // Save battery: stop the dashboard drawing and running JavaScript while nobody
         // can see it. The HA page reconnects by itself when it resumes.
         // (Not when doorbell wake is on: the page must keep watching the doorbell.)
-        if (webAlive && !prefs.doorbellWake) { web.onPause(); web.pauseTimers() }
+        // Only after 3 minutes dark: a quick wake then shows the page at once instead of
+        // waiting for HA to reconnect and redraw.
+        handler.removeCallbacks(pauseWeb)
+        if (!prefs.doorbellWake) handler.postDelayed(pauseWeb, 3 * 60_000L)
+    }
+
+    private var webPausedWhileDark = false
+    private val pauseWeb = Runnable {
+        if (dimmed && webAlive) { web.onPause(); web.pauseTimers(); webPausedWhileDark = true }
     }
 
     private fun wakeUp() {
         dimmed = false
         dim.visibility = View.GONE
         setBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) // back to system brightness
-        presence?.minIntervalMs = 500L // awake: about 2 frames per second
-        if (webAlive) { web.resumeTimers(); web.onResume() }
+        presence?.minIntervalMs = if (settingsOpen) 60_000L else 500L // awake: about 2 frames per second
+        handler.removeCallbacks(pauseWeb)
+        if (webPausedWhileDark && webAlive) { web.resumeTimers(); web.onResume() }
+        webPausedWhileDark = false
     }
 
     private fun setBrightness(value: Float) {
@@ -372,7 +383,13 @@ class MainActivity : ComponentActivity() {
         if (hasFocus) hideSystemBars()
     }
 
+    /** True while the Settings dialog is open: the camera rests so typing stays smooth. */
+    private var settingsOpen = false
+
     private fun showSettings() {
+        settingsOpen = true
+        markPresent()
+        presence?.minIntervalMs = 60_000L // free the slow CPU for the keyboard
         fun field(hint: String, value: String, number: Boolean = false) = EditText(this).apply {
             this.hint = hint
             setText(value)
@@ -504,6 +521,11 @@ class MainActivity : ComponentActivity() {
                         WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
                 )
                 dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                dialog.setOnDismissListener {
+                    settingsOpen = false
+                    presence?.minIntervalMs = if (dimmed) 300L else 500L
+                    lastSeenAt = SystemClock.elapsedRealtime()
+                }
             }
     }
 
@@ -553,7 +575,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         // Stay paused if the screen is dark; wakeUp() resumes the page.
-        if (webAlive && (!dimmed || prefs.doorbellWake)) { web.resumeTimers(); web.onResume() }
+        if (webAlive && (!dimmed || prefs.doorbellWake || !webPausedWhileDark)) { web.resumeTimers(); web.onResume() }
         hideSystemBars()
     }
 
