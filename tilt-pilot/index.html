@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tilt Pilot</title>
+<meta name="claude:search" content="Tilt Pilot is a 3D space flying game where you steer a small ship through an asteroid field by tilting a controller. It plays with the keyboard, mouse or touch, phone tilt, or a microcontroller board with a motion sensor connected over USB serial. A dark starfield with glowing asteroids, energy cells and a cockpit-style readout. Similar to arcade tunnel shooters and motion-controlled flight games.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0e0818;--panel:#1a1129;--line:#2f2245;--ink:#f1ecfa;--dim:#a99cc4;--hot:#ff6b4a;--cool:#3ee6c4;--gold:#ffd166}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+header{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 16px;padding:14px 20px 8px;max-width:1240px;margin:auto}
+h1{font:700 34px/1.05 "Chakra Petch",sans-serif;margin:0;letter-spacing:.5px}
+h1 b{color:var(--hot)}
+header p{margin:0;color:var(--dim);font-size:15px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;padding:0 20px 24px;max-width:1240px;margin:auto}
+@media(max-width:860px){main{grid-template-columns:minmax(0,1fr)}}
+#stage{position:relative;border-radius:14px;overflow:hidden;background:#05030a;aspect-ratio:16/10;border:1px solid var(--line);touch-action:none}
+canvas{display:block;width:100%;height:100%}
+#overlay{position:absolute;inset:0;display:grid;place-items:center;text-align:center;background:rgba(8,4,16,.55);padding:20px}
+#overlay[hidden]{display:none}
+#overlay h2{font:700 40px/1.05 "Chakra Petch",sans-serif;margin:0 0 6px}
+#overlay p{margin:0 0 16px;color:var(--dim)}
+aside{display:flex;flex-direction:column;gap:12px}
+section{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
+section h3{font:600 15px/1.2 Inter,sans-serif;margin:0 0 10px;color:var(--dim)}
+button{font:600 15px Inter,sans-serif;min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:#271a3d;color:var(--ink);cursor:pointer}
+button:hover{background:#33234f}
+button:focus-visible,input:focus-visible{outline:2px solid var(--cool);outline-offset:2px}
+button.go{background:var(--hot);border-color:var(--hot);color:#1a0a05}
+.row{display:flex;flex-wrap:wrap;gap:8px}
+.row button{flex:1 1 120px}
+label{display:grid;grid-template-columns:110px minmax(0,1fr) 44px;align-items:center;gap:8px;font-size:14px;color:var(--dim);margin:6px 0}
+label output{text-align:right;color:var(--ink);font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--cool);height:28px}
+.check{display:flex;gap:8px;grid-template-columns:none}
+.check input{width:20px;height:20px;accent-color:var(--cool)}
+#status{font-size:14px;color:var(--dim);margin:8px 0 0}
+#status b{color:var(--cool)}
+#tiltpad{position:relative;height:110px;border-radius:10px;background:#120b1f;border:1px solid var(--line);margin-top:10px}
+#tiltpad::before,#tiltpad::after{content:"";position:absolute;background:var(--line)}
+#tiltpad::before{left:50%;top:0;bottom:0;width:1px}
+#tiltpad::after{top:50%;left:0;right:0;height:1px}
+#dot{position:absolute;width:16px;height:16px;margin:-8px;border-radius:50%;background:var(--cool);left:50%;top:50%;box-shadow:0 0 12px var(--cool)}
+#raw{font:13px/1.4 ui-monospace,monospace;color:var(--dim);margin-top:6px;min-height:18px}
+.keys{font-size:14px;color:var(--dim);margin:0}
+kbd{font:600 12px ui-monospace,monospace;background:#271a3d;border:1px solid var(--line);border-radius:5px;padding:1px 6px;color:var(--ink)}
+@media(prefers-reduced-motion:reduce){#dot{transition:none}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Tilt <b>Pilot</b></h1>
+  <p>Tilt to steer. Shoot asteroids, grab energy cells and stay alive.</p>
+</header>
+<main>
+  <div id="stage">
+    <canvas id="c"></canvas>
+    <div id="overlay">
+      <div>
+        <h2 id="ovTitle">Ready to launch</h2>
+        <p id="ovText">Arrow keys / WASD, drag the mouse, tilt your phone, or connect your board.</p>
+        <button class="go" id="start">Launch</button>
+      </div>
+    </div>
+  </div>
+  <aside>
+    <section>
+      <h3>Controller</h3>
+      <div class="row">
+        <button id="serialBtn">Connect board (USB)</button>
+        <button id="phoneBtn">Use phone tilt</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button id="calBtn">Calibrate (hold level)</button>
+      </div>
+      <p id="status">Input: <b>keyboard / mouse</b></p>
+      <div id="tiltpad"><div id="dot"></div></div>
+      <div id="raw">pitch 0.0° · roll 0.0°</div>
+    </section>
+    <section>
+      <h3>Feel</h3>
+      <label>Max tilt <input type="range" id="maxTilt" min="10" max="60" value="30"><output id="maxTiltO">30°</output></label>
+      <label>Dead zone <input type="range" id="dead" min="0" max="10" value="3"><output id="deadO">3°</output></label>
+      <label>Smoothing <input type="range" id="smooth" min="0" max="95" value="60"><output id="smoothO">60%</output></label>
+      <label class="check"><input type="checkbox" id="invert"> Invert pitch (pull back = climb)</label>
+      <label class="check"><input type="checkbox" id="autofire" checked> Auto-fire</label>
+    </section>
+    <section>
+      <p class="keys"><kbd>←↑↓→</kbd> or <kbd>WASD</kbd> steer · <kbd>Space</kbd> fire · <kbd>P</kbd> pause · <kbd>C</kbd> calibrate</p>
+    </section>
+  </aside>
+</main>
+<script>
+{
+const $ = id => document.getElementById(id);
+const cv = $('c'), ctx = cv.getContext('2d');
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const rnd = (a, b) => a + Math.random() * (b - a);
+
+/* ---------- settings (remembered in this browser) ---------- */
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('tiltpilot.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('tiltpilot.' + k, JSON.stringify(v)); } catch {} }
+};
+const S = Object.assign({ maxTilt: 30, dead: 3, smooth: 60, invert: false, autofire: true }, store.get('settings', {}));
+let best = store.get('best', 0);
+const fields = ['maxTilt', 'dead', 'smooth'];
+const units = { maxTilt: '°', dead: '°', smooth: '%' };
+fields.forEach(f => {
+  $(f).value = S[f]; $(f + 'O').textContent = S[f] + units[f];
+  $(f).addEventListener('input', () => { S[f] = +$(f).value; $(f + 'O').textContent = S[f] + units[f]; store.set('settings', S); });
+});
+['invert', 'autofire'].forEach(f => {
+  $(f).checked = S[f];
+  $(f).addEventListener('change', () => { S[f] = $(f).checked; store.set('settings', S); });
+});
+
+/* ---------- input: every source produces pitch/roll in degrees ---------- */
+const tilt = { pitch: 0, roll: 0, p0: 0, r0: 0, src: 'keys', last: 0 };
+const keys = {};
+let fireKey = false;
+addEventListener('keydown', e => {
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) e.preventDefault();
+  keys[e.key.toLowerCase()] = true;
+  if (e.key === ' ') fireKey = true;
+  if (e.key.toLowerCase() === 'p') togglePause();
+  if (e.key.toLowerCase() === 'c') calibrate();
+});
+addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; if (e.key === ' ') fireKey = false; });
+
+let mouse = null;
+const stage = $('stage'), ov = $('overlay');
+stage.addEventListener('pointerdown', e => { if (!ov.hidden) return; mouse = { x: e.clientX, y: e.clientY, ox: e.clientX, oy: e.clientY }; stage.setPointerCapture(e.pointerId); });
+stage.addEventListener('pointermove', e => { if (mouse) { mouse.x = e.clientX; mouse.y = e.clientY; } });
+stage.addEventListener('pointerup', () => mouse = null);
+stage.addEventListener('pointercancel', () => mouse = null);
+
+function setStatus(html) { $('status').innerHTML = 'Input: ' + html; }
+
+/* Web Serial: board sends lines like "12.3,-4.5" (pitch,roll in degrees) */
+$('serialBtn').addEventListener('click', async () => {
+  if (!('serial' in navigator)) { setStatus('<b>USB not available here</b> — open this file in desktop Chrome or Edge (see README)'); return; }
+  try {
+    const port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    setStatus('<b>board (USB serial)</b>');
+    tilt.src = 'serial';
+    const reader = port.readable.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        const m = line.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
+        if (m) { tilt.pitch = +m[1]; tilt.roll = +m[2]; tilt.last = performance.now(); }
+      }
+    }
+  } catch (err) {
+    setStatus('<b>board not connected</b> (' + String(err.message || err).replace(/[<>&]/g, '') + ')');
+    tilt.src = 'keys';
+  }
+});
+
+/* Phone tilt (needs HTTPS or localhost) */
+$('phoneBtn').addEventListener('click', async () => {
+  try {
+    if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) {
+      if (await DeviceOrientationEvent.requestPermission() !== 'granted') throw new Error('permission denied');
+    }
+    addEventListener('deviceorientation', e => {
+      if (e.beta == null) return;
+      const land = Math.abs(screen.orientation?.angle || 0) === 90;
+      tilt.pitch = land ? e.gamma : e.beta;
+      tilt.roll = land ? -e.beta * Math.sign(screen.orientation.angle) : e.gamma;
+      tilt.last = performance.now();
+      tilt.src = 'phone';
+    });
+    setStatus('<b>phone tilt</b> — hold level and press Calibrate');
+    calibrate();
+  } catch (err) {
+    setStatus('<b>phone tilt blocked</b> — open over HTTPS on the phone itself');
+  }
+});
+
+function calibrate() { tilt.p0 = tilt.pitch; tilt.r0 = tilt.roll; }
+$('calBtn').addEventListener('click', calibrate);
+
+/* turn degrees into -1..1 steering with dead zone + smoothing */
+const steer = { x: 0, y: 0 };
+function axis(deg) {
+  const d = Math.abs(deg) < S.dead ? 0 : (deg - Math.sign(deg) * S.dead);
+  return clamp(d / (S.maxTilt - S.dead), -1, 1);
+}
+function readInput(dt) {
+  let tx = 0, ty = 0;
+  const live = (tilt.src === 'serial' || tilt.src === 'phone') && performance.now() - tilt.last < 500;
+  if (live) {
+    tx = axis(tilt.roll - tilt.r0);
+    ty = axis(tilt.pitch - tilt.p0) * (S.invert ? 1 : -1);
+  }
+  const kx = (keys.arrowright || keys.d ? 1 : 0) - (keys.arrowleft || keys.a ? 1 : 0);
+  const ky = (keys.arrowup || keys.w ? 1 : 0) - (keys.arrowdown || keys.s ? 1 : 0);
+  if (kx || ky) { tx = kx; ty = ky; }
+  if (mouse) { const r = stage.clientWidth / 4; tx = clamp((mouse.x - mouse.ox) / r, -1, 1); ty = clamp(-(mouse.y - mouse.oy) / r, -1, 1); }
+  const k = 1 - Math.pow(S.smooth / 100, dt * 60);
+  steer.x += (tx - steer.x) * k;
+  steer.y += (ty - steer.y) * k;
+  $('dot').style.left = (50 + steer.x * 45) + '%';
+  $('dot').style.top = (50 - steer.y * 42) + '%';
+  $('raw').textContent = `pitch ${(tilt.pitch - tilt.p0).toFixed(1)}° · roll ${(tilt.roll - tilt.r0).toFixed(1)}°`;
+}
+
+/* ---------- game world ---------- */
+const FAR = 80, FOV = 1.1, LIM = 6;
+let W = 0, H = 0, DPR = 1;
+function resize() { DPR = Math.min(devicePixelRatio || 1, 2); W = stage.clientWidth; H = stage.clientHeight; cv.width = W * DPR; cv.height = H * DPR; ctx.setTransform(DPR, 0, 0, DPR, 0, 0); }
+new ResizeObserver(resize).observe(stage);
+
+const stars = Array.from({ length: 220 }, () => ({ x: rnd(-40, 40), y: rnd(-25, 25), z: rnd(1, FAR) }));
+let G;
+function reset() {
+  G = { ship: { x: 0, y: 0, vx: 0, vy: 0, bank: 0 }, rocks: [], cells: [], shots: [], sparks: [],
+        speed: 18, score: 0, shield: 100, t: 0, spawn: 0, cellT: 3, fireT: 0, hitFlash: 0, state: 'menu' };
+}
+reset();
+
+function project(x, y, z) {
+  const f = (Math.min(W, H * 1.6) * FOV) / Math.max(z, 0.05);
+  const cx = W / 2, cy = H / 2;
+  return { x: cx + (x - G.ship.x * 0.93) * f, y: cy - (y - G.ship.y * 0.93) * f, s: f };
+}
+
+function rockShape() { const n = 9; return Array.from({ length: n }, (_, i) => ({ a: i / n * Math.PI * 2, r: rnd(0.75, 1.15) })); }
+
+function update(dt) {
+  readInput(dt);
+  if (G.state !== 'play') return;
+  G.t += dt;
+  G.speed = 18 + G.t * 0.35;
+  const sh = G.ship;
+  sh.vx += (steer.x * 14 - sh.vx) * Math.min(1, dt * 5);
+  sh.vy += (steer.y * 14 - sh.vy) * Math.min(1, dt * 5);
+  sh.x = clamp(sh.x + sh.vx * dt, -LIM, LIM);
+  sh.y = clamp(sh.y + sh.vy * dt, -LIM * 0.6, LIM * 0.6);
+  sh.bank += (-steer.x * 0.6 - sh.bank) * Math.min(1, dt * 8);
+
+  G.spawn -= dt;
+  if (G.spawn <= 0) {
+    G.spawn = Math.max(0.18, 0.7 - G.t * 0.006);
+    const aim = Math.random() < 0.35;
+    G.rocks.push({ x: aim ? sh.x + rnd(-1, 1) : rnd(-LIM - 2, LIM + 2), y: aim ? sh.y + rnd(-1, 1) : rnd(-LIM * 0.7, LIM * 0.7), z: FAR,
+                   r: rnd(0.6, 1.5), rot: rnd(0, 6), spin: rnd(-2, 2), shape: rockShape(), hp: 2 });
+  }
+  G.cellT -= dt;
+  if (G.cellT <= 0) { G.cellT = rnd(2.5, 5); G.cells.push({ x: rnd(-LIM, LIM), y: rnd(-LIM * 0.6, LIM * 0.6), z: FAR }); }
+
+  G.fireT -= dt;
+  if ((S.autofire || fireKey) && G.fireT <= 0) {
+    G.fireT = 0.16;
+    for (const o of [-0.45, 0.45]) G.shots.push({ x: sh.x + o, y: sh.y - 0.1, z: 4 });
+  }
+
+  const dz = G.speed * dt;
+  for (const s of stars) { s.z -= dz * 1.5; if (s.z < 0.5) { s.z = FAR; s.x = rnd(-40, 40); s.y = rnd(-25, 25); } }
+  for (const r of G.rocks) { r.z -= dz; r.rot += r.spin * dt; }
+  for (const c of G.cells) c.z -= dz;
+  for (const b of G.shots) b.z += 70 * dt;
+  for (const p of G.sparks) { p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; p.life -= dt; }
+
+  // shots vs rocks
+  for (const b of G.shots) for (const r of G.rocks) {
+    if (r.hp > 0 && Math.abs(b.z - r.z) < 2.5 && Math.hypot(b.x - r.x, b.y - r.y) < r.r + 0.2) {
+      b.z = 999; r.hp--;
+      burst(r.x, r.y, r.z, r.hp > 0 ? 4 : 18, r.hp > 0 ? '#ffd166' : '#ff6b4a');
+      if (r.hp <= 0) G.score += Math.round(50 * r.r);
+    }
+  }
+  // ship vs rocks / cells (ship sits at z≈3)
+  for (const r of G.rocks) if (r.hp > 0 && r.z < 3.6 && r.z > 2.2 && Math.hypot(sh.x - r.x, sh.y - r.y) < r.r + 0.55) {
+    r.hp = 0; G.shield -= 22 + r.r * 10; G.hitFlash = 1; burst(r.x, r.y, r.z, 24, '#ff6b4a'); shake = 12;
+  }
+  for (const c of G.cells) if (!c.got && c.z < 3.8 && c.z > 2 && Math.hypot(sh.x - c.x, sh.y - c.y) < 1.2) {
+    c.got = true; G.shield = Math.min(100, G.shield + 15); G.score += 100; burst(c.x, c.y, c.z, 12, '#3ee6c4');
+  }
+  G.score += dt * 10;
+  G.rocks = G.rocks.filter(r => r.z > 0.3 && r.hp > 0);
+  G.cells = G.cells.filter(c => c.z > 0.3 && !c.got);
+  G.shots = G.shots.filter(b => b.z < FAR);
+  G.sparks = G.sparks.filter(p => p.life > 0);
+  G.hitFlash = Math.max(0, G.hitFlash - dt * 2.5);
+  if (G.shield <= 0) gameOver();
+}
+let shake = 0;
+function burst(x, y, z, n, col) {
+  for (let i = 0; i < n; i++) G.sparks.push({ x, y, z, vx: rnd(-5, 5), vy: rnd(-5, 5), vz: rnd(-8, 4), life: rnd(0.3, 0.8), col });
+}
+
+/* ---------- drawing ---------- */
+function draw() {
+  ctx.save();
+  if (shake > 0) { ctx.translate(rnd(-shake, shake), rnd(-shake, shake)); shake *= 0.85; if (shake < 0.3) shake = 0; }
+  const g = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.max(W, H) * 0.7);
+  g.addColorStop(0, '#1b0f33'); g.addColorStop(1, '#05030a');
+  ctx.fillStyle = g; ctx.fillRect(-20, -20, W + 40, H + 40);
+
+  // nebula haze
+  ctx.globalAlpha = 0.18;
+  ctx.fillStyle = '#ff6b4a'; ctx.beginPath(); ctx.ellipse(W * 0.78 - G.ship.x * 3, H * 0.28 + G.ship.y * 2, W * 0.3, H * 0.18, -0.3, 0, 7); ctx.fill();
+  ctx.fillStyle = '#3ee6c4'; ctx.beginPath(); ctx.ellipse(W * 0.18 - G.ship.x * 3, H * 0.75 + G.ship.y * 2, W * 0.25, H * 0.14, 0.4, 0, 7); ctx.fill();
+  ctx.globalAlpha = 1;
+
+  // stars as streaks
+  const sp = G.state === 'play' ? G.speed : 10;
+  for (const s of stars) {
+    const a = project(s.x, s.y, s.z), b = project(s.x, s.y, s.z + sp * 0.03);
+    const br = 1 - s.z / FAR;
+    ctx.strokeStyle = `rgba(230,220,255,${br})`; ctx.lineWidth = Math.max(0.6, br * 2.2);
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  }
+
+  // depth-sorted objects
+  const items = [...G.rocks.map(o => ({ o, k: 'r' })), ...G.cells.map(o => ({ o, k: 'c' })), ...G.shots.map(o => ({ o, k: 's' })), ...G.sparks.map(o => ({ o, k: 'p' }))];
+  items.sort((a, b) => b.o.z - a.o.z);
+  for (const { o, k } of items) {
+    const p = project(o.x, o.y, o.z);
+    const fade = clamp((FAR - o.z) / 12, 0, 1);
+    ctx.globalAlpha = fade;
+    if (k === 'r') drawRock(o, p);
+    else if (k === 'c') drawCell(p);
+    else if (k === 's') { const q = project(o.x, o.y, o.z + 2); ctx.strokeStyle = '#ffd166'; ctx.lineWidth = clamp(p.s * 0.02, 1.5, 5); ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke(); }
+    else { ctx.globalAlpha = clamp(o.life * 2, 0, 1); ctx.fillStyle = o.col; ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(1, p.s * 0.06), 0, 7); ctx.fill(); }
+  }
+  ctx.globalAlpha = 1;
+  drawShip();
+  drawHud();
+  if (G.hitFlash > 0) { ctx.fillStyle = `rgba(255,70,40,${G.hitFlash * 0.35})`; ctx.fillRect(-20, -20, W + 40, H + 40); }
+  ctx.restore();
+}
+
+function drawRock(r, p) {
+  const R = r.r * p.s;
+  ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(r.rot);
+  const gr = ctx.createRadialGradient(-R * 0.35, -R * 0.35, R * 0.1, 0, 0, R * 1.1);
+  gr.addColorStop(0, r.hp < 2 ? '#c97a5a' : '#9d8fb8'); gr.addColorStop(1, '#2a1f3d');
+  ctx.fillStyle = gr; ctx.beginPath();
+  r.shape.forEach((v, i) => { const x = Math.cos(v.a) * R * v.r, y = Math.sin(v.a) * R * v.r; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = 'rgba(20,12,32,.45)';
+  ctx.beginPath(); ctx.arc(R * 0.3, R * 0.15, R * 0.22, 0, 7); ctx.arc(-R * 0.25, R * 0.4, R * 0.12, 0, 7); ctx.fill();
+  ctx.restore();
+}
+function drawCell(p) {
+  const R = 0.45 * p.s, t = performance.now() / 300;
+  ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(t);
+  ctx.shadowColor = '#3ee6c4'; ctx.shadowBlur = 18;
+  ctx.strokeStyle = '#3ee6c4'; ctx.lineWidth = Math.max(1.5, R * 0.18);
+  ctx.beginPath(); for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2; ctx[i ? 'lineTo' : 'moveTo'](Math.cos(a) * R, Math.sin(a) * R); } ctx.closePath(); ctx.stroke();
+  ctx.fillStyle = '#bffff0'; ctx.beginPath(); ctx.arc(0, 0, R * 0.35, 0, 7); ctx.fill();
+  ctx.restore();
+}
+
+function drawShip() {
+  const sh = G.ship, p = project(sh.x, sh.y, 3), s = Math.min(W, H) / 9;
+  ctx.save(); ctx.translate(p.x, p.y + s * 0.9); ctx.rotate(sh.bank); ctx.scale(1, 1 - Math.abs(steer.y) * 0.15);
+  // engine glow
+  const fl = 0.8 + Math.random() * 0.4;
+  for (const ex of [-0.32, 0.32]) {
+    const eg = ctx.createRadialGradient(ex * s, s * 0.32, 0, ex * s, s * 0.32, s * 0.38 * fl);
+    eg.addColorStop(0, 'rgba(255,220,200,.95)'); eg.addColorStop(0.35, 'rgba(255,107,74,.7)'); eg.addColorStop(1, 'rgba(255,107,74,0)');
+    ctx.fillStyle = eg; ctx.beginPath(); ctx.arc(ex * s, s * 0.32, s * 0.38 * fl, 0, 7); ctx.fill();
+  }
+  // wings
+  ctx.fillStyle = '#4b3a6e';
+  ctx.beginPath(); ctx.moveTo(0, -s * 0.15); ctx.lineTo(s * 1.05, s * 0.3); ctx.lineTo(s * 0.95, s * 0.42); ctx.lineTo(0, s * 0.3); ctx.lineTo(-s * 0.95, s * 0.42); ctx.lineTo(-s * 1.05, s * 0.3); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#ff6b4a';
+  ctx.fillRect(s * 0.86, s * 0.24, s * 0.16, s * 0.08); ctx.fillRect(-s * 1.02, s * 0.24, s * 0.16, s * 0.08);
+  // hull
+  const hg = ctx.createLinearGradient(0, -s * 0.6, 0, s * 0.4);
+  hg.addColorStop(0, '#e9e2f7'); hg.addColorStop(1, '#7d6c9c');
+  ctx.fillStyle = hg;
+  ctx.beginPath(); ctx.moveTo(0, -s * 0.62); ctx.lineTo(s * 0.4, s * 0.38); ctx.lineTo(-s * 0.4, s * 0.38); ctx.closePath(); ctx.fill();
+  // canopy
+  ctx.fillStyle = '#3ee6c4'; ctx.globalAlpha = 0.85;
+  ctx.beginPath(); ctx.ellipse(0, -s * 0.08, s * 0.1, s * 0.22, 0, 0, 7); ctx.fill();
+  ctx.restore();
+}
+
+function drawHud() {
+  if (G.state === 'menu') return;
+  // crosshair ahead of the ship
+  const a = project(G.ship.x, G.ship.y, 22);
+  ctx.strokeStyle = 'rgba(62,230,196,.8)'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(a.x, a.y, 14, 0, 7); ctx.moveTo(a.x - 24, a.y); ctx.lineTo(a.x - 8, a.y); ctx.moveTo(a.x + 8, a.y); ctx.lineTo(a.x + 24, a.y); ctx.moveTo(a.x, a.y - 24); ctx.lineTo(a.x, a.y - 8); ctx.stroke();
+
+  const pad = 16, big = Math.max(18, Math.min(30, W / 26));
+  ctx.font = `700 ${big}px "Chakra Petch",sans-serif`; ctx.textBaseline = 'top';
+  ctx.fillStyle = '#f1ecfa'; ctx.textAlign = 'left';
+  ctx.fillText(String(Math.floor(G.score)).padStart(6, '0'), pad, pad);
+  ctx.font = `500 13px Inter,sans-serif`; ctx.fillStyle = '#a99cc4';
+  ctx.fillText('best ' + Math.floor(best), pad, pad + big + 4);
+
+  // shield bar
+  const bw = Math.min(220, W * 0.35), by = H - pad - 14;
+  ctx.fillStyle = 'rgba(255,255,255,.1)'; ctx.fillRect(pad, by, bw, 10);
+  ctx.fillStyle = G.shield > 35 ? '#3ee6c4' : '#ff6b4a'; ctx.fillRect(pad, by, bw * clamp(G.shield, 0, 100) / 100, 10);
+  ctx.fillStyle = '#a99cc4'; ctx.textBaseline = 'bottom'; ctx.fillText('shield', pad, by - 4);
+
+  // speed + attitude
+  ctx.textAlign = 'right'; ctx.textBaseline = 'top';
+  ctx.font = `700 ${big}px "Chakra Petch",sans-serif`; ctx.fillStyle = '#ffd166';
+  ctx.fillText(Math.round(G.speed * 20) + ' km/s', W - pad, pad);
+  const hx = W - pad - 40, hy = H - pad - 40;
+  ctx.save(); ctx.translate(hx, hy);
+  ctx.strokeStyle = 'rgba(255,255,255,.25)'; ctx.beginPath(); ctx.arc(0, 0, 34, 0, 7); ctx.stroke();
+  ctx.rotate(G.ship.bank); ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(-28, steer.y * 14); ctx.lineTo(28, steer.y * 14); ctx.stroke();
+  ctx.restore();
+  ctx.textAlign = 'left';
+}
+
+/* ---------- flow ---------- */
+function start() { reset(); G.state = 'play'; ov.hidden = true; calibrateIfIdle(); }
+function calibrateIfIdle() { if (tilt.src !== 'keys' && !tilt.p0 && !tilt.r0) calibrate(); }
+function gameOver() {
+  G.state = 'over';
+  if (G.score > best) { best = Math.floor(G.score); store.set('best', best); }
+  $('ovTitle').textContent = 'Hull breached';
+  $('ovText').textContent = `Score ${Math.floor(G.score)} · best ${best}`;
+  $('start').textContent = 'Fly again';
+  ov.hidden = false;
+}
+function togglePause() {
+  if (G.state === 'play') { G.state = 'paused'; $('ovTitle').textContent = 'Paused'; $('ovText').textContent = 'Press P or Resume.'; $('start').textContent = 'Resume'; ov.hidden = false; }
+  else if (G.state === 'paused') { G.state = 'play'; ov.hidden = true; }
+}
+$('start').addEventListener('click', () => G.state === 'paused' ? togglePause() : start());
+
+let prev = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - prev) / 1000); prev = now;
+  update(dt); draw();
+  requestAnimationFrame(loop);
+}
+resize();
+requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
