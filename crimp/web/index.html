@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Crimp file compressor</title>
+<meta name="claude:search" content="A file compressor that runs in the browser. Add files to pack them into one small .crimp archive, or add a .crimp archive to list and unpack it. Shows bars comparing the original size, ordinary ZIP compression and Crimp, plus benchmark results against 7-Zip. Similar to 7-Zip, WinRAR or an online zip tool.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--sea:light-dark(#bfe3ee,#123240);--land:light-dark(#fbfbf2,#0d1c24);--ink:light-dark(#13242e,#e9f1ee);--brown:light-dark(#a8551b,#d99a68);--hot:light-dark(#d6127e,#ff5cad);--on:light-dark(#fff,#0d1c24);--line:light-dark(#13242e40,#e9f1ee40)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--land);color:var(--ink);font:16px/1.55 Overpass,"Segoe UI",sans-serif;overflow-x:clip}
+section{padding:clamp(24px,4vw,52px) max(5vw,16px)}section>div{max-width:1100px;margin:auto}
+#tool{background:var(--sea)}
+h1{font-size:clamp(32px,6vw,48px);line-height:1.05;margin:0 0 6px;font-weight:800}h2{font-size:26px;line-height:1.15;margin:0 0 8px}
+p{max-width:66ch;margin:0 0 14px}
+button,.pick{font:600 16px/1.2 inherit;font-family:inherit;min-height:46px;padding:12px 20px;border-radius:6px;border:2px solid var(--ink);background:none;color:var(--ink);cursor:pointer;display:inline-flex;align-items:center}
+.pick,.main{background:var(--hot);border-color:var(--hot);color:var(--on)}button:disabled{opacity:.45;cursor:default}
+[hidden]{display:none!important}
+:focus-visible,.pick:focus-within{outline:3px solid var(--ink);outline-offset:3px}
+#file{position:absolute;opacity:0;width:1px;height:1px}
+.row{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:18px 0}
+fieldset{border:0;padding:0;margin:0;display:flex;flex-wrap:wrap;gap:4px 20px}fieldset label{display:flex;gap:8px;align-items:center;min-height:44px}input[type=radio]{width:20px;height:20px;accent-color:var(--hot)}
+#name{font-weight:600;overflow-wrap:anywhere}#bars{margin:14px 0}
+.bar{margin:10px 0}.bar b{font-weight:600}.bar div{display:flex;justify-content:space-between;gap:12px}
+.bar i{display:block;height:34px;background:var(--brown);border-radius:0 4px 4px 0;transition:width .3s}.bar.me i{background:var(--hot)}.bar.me span{font-weight:800;font-size:20px}
+#drop{outline-offset:10px}#drop.over{outline:3px dashed var(--ink)}
+ul{list-style:none;padding:0;margin:12px 0}li{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}li span{overflow-wrap:anywhere}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:8px 48px}
+.b{display:grid;grid-template-columns:minmax(0,9.5em) minmax(0,1fr) 3.4em;gap:10px;align-items:center;margin:7px 0;font-size:15px}.b i{display:block;height:16px;background:var(--hot)}.b span:last-child{text-align:right;font-weight:600}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style></head><body>
+<section id="tool"><div id="drop">
+<h1>Crimp</h1>
+<p>Packs files smaller than ZIP. Everything happens on this device; nothing is uploaded.</p>
+<div class="row"><label class="pick" for="file">Choose files<input type="file" id="file" multiple></label>
+<fieldset id="lv"><label><input type="radio" name="lv" id="lv1" value="1" checked>Normal</label><label><input type="radio" name="lv" id="lv2" value="2">Max (smaller, about 2× slower)</label></fieldset></div>
+<div id="name" aria-live="polite">Loading…</div>
+<div id="bars"></div>
+<div class="row"><button id="save" class="main" hidden>Save</button><button id="stop" hidden>Cancel</button></div>
+<p id="msg" role="status"></p>
+<ul id="list"></ul>
+</div></section>
+<section><div>
+<h2>How it does against 7-Zip</h2>
+<p id="bintro"></p>
+<div class="two" id="bench"></div>
+</div></section>
+<section style="background:var(--sea)"><div class="two">
+<div><h2>Good to know</h2>
+<p>Unpacking takes as long as packing. That is the price of this kind of compression.</p>
+<p>JPEG, MP4, MP3 and ZIP files barely shrink, because they are already compressed.</p></div>
+<div><h2>Keep your originals</h2>
+<p>Only Crimp opens .crimp files, and it is brand new. Each archive is unpacked and checked before you can save it, but don't make it your only backup.</p></div>
+</div></section>
+<script src="crimp.wasm.js"></script>
+<script src="app.js"></script>
+</body></html>
